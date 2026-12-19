@@ -7,6 +7,9 @@ using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using Microsoft.IdentityModel.Tokens;
 
 const long MaxCover = 5_000_000;     // 5 MB per cover image
@@ -75,7 +78,12 @@ builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = maxUpl
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
-    scope.ServiceProvider.GetRequiredService<AppDb>().Database.EnsureCreated();
+    // EnsureCreated() does nothing on Supabase, because the database already holds Supabase's own tables.
+    // So create our schema and tables directly (and ignore "already exists" on later starts).
+    var startupDb = scope.ServiceProvider.GetRequiredService<AppDb>();
+    startupDb.Database.ExecuteSqlRaw("CREATE SCHEMA IF NOT EXISTS friendtunes");
+    try { startupDb.GetService<IRelationalDatabaseCreator>().CreateTables(); }
+    catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.DuplicateTable) { }
     try { await scope.ServiceProvider.GetRequiredService<StorageService>().EnsureBucket(); }
     catch (Exception e) { app.Logger.LogWarning("Could not check the storage bucket: {Message}", e.Message); }
 }

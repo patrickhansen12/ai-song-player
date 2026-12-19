@@ -1,0 +1,4 @@
+bin/
+obj/
+wwwroot/
+appsettings.Local.json
