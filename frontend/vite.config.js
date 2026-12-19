@@ -1,0 +1,9 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: { port: 5173, proxy: { "/api": "http://localhost:5000" } },
+  // `npm run build` drops the site straight into the C# project, so one process serves everything
+  build: { outDir: process.env.NETLIFY ? "dist" : "../backend/wwwroot", emptyOutDir: true },
+});
