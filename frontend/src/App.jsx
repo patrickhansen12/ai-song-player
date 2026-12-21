@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, getAuth, setAuth, songCoverUrl, playlistCoverUrl } from "./api.js";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as signalR from "@microsoft/signalr";
+import { api, getAuth, hubUrl, setAuth, songCoverUrl, playlistCoverUrl } from "./api.js";
 import Login from "./Login.jsx";
-import { AddSongsModal, Cover, Icon, Player, PlaylistModal, SongModal, hue, useAvgColor } from "./parts.jsx";
+import { AddMenu, AddSongsModal, Cover, Icon, Player, PickerModal, PlaylistModal, QueueModal, RoomModal, SongModal, hue, useAvgColor } from "./parts.jsx";
 
 export default function App() {
   const [auth, setAuthState] = useState(getAuth());
@@ -9,96 +10,300 @@ export default function App() {
   return <Library auth={auth} onLogout={() => { setAuth(null); setAuthState(null); }} />;
 }
 
+// The queue is a list of song ids. The server uses the same operations for room queues.
+function editQueue(q, op, songId, index) {
+  switch (op) {
+    case "add": return [...q, songId];
+    case "next": return [songId, ...q];
+    case "remove": return q.filter((_, i) => i !== index);
+    case "up": {
+      if (index <= 0 || index >= q.length) return q;
+      const c = [...q];
+      [c[index - 1], c[index]] = [c[index], c[index - 1]];
+      return c;
+    }
+    case "clear": return [];
+    default: return q;
+  }
+}
+
+// Drag and drop is for mouse users; on a touchscreen it would fight with scrolling
+const canDrag = typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches;
+
 function Library({ auth, onLogout }) {
-  const [songs, setSongs] = useState([]);
+  const [allSongs, setAllSongs] = useState([]); // the whole library; search only filters what is shown
   const [playlists, setPlaylists] = useState([]);
   const [q, setQ] = useState("");
   const [plId, setPlId] = useState(0); // 0 = all songs
   const [nowId, setNowId] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
-  const [modal, setModal] = useState(null); // {type:"song"|"playlist"|"add", ...}
+  const [queue, setQueue] = useState([]); // song ids, shared when you are in a room
+  const [ctx, setCtx] = useState(null); // ids of the list the current song was started from
+  const [modal, setModal] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState(""); // short green confirmation
+  const [rooms, setRooms] = useState([]); // rooms friends are in right now
+  const [dismissed, setDismissed] = useState([]); // room codes whose "join" banner was closed
+  const [menu, setMenu] = useState(null); // quick "add to…" menu: {song, rect}
+  const [dropId, setDropId] = useState(0); // playlist currently hovered while dragging a song
+  const [room, setRoom] = useState(null); // {code, members} while in a listen-together room
+  const connRef = useRef(null);
+  const audioRef = useRef(null);
+  const pendingSeek = useRef(null);
+  const nowIdRef = useRef(null);
+  nowIdRef.current = nowId;
+  const byIdRef = useRef({});
+  const shuffleBag = useRef(new Set()); // songs already played in this shuffle round
 
   const fail = useCallback((e) => setError(e.message), []);
-  const loadSongs = useCallback(() => api.songs(q).then(setSongs).catch(fail), [q, fail]);
+  const loadSongs = useCallback(() => api.songs("").then(setAllSongs).catch(fail), [fail]);
   const loadPlaylists = useCallback(() => api.playlists().then(setPlaylists).catch(fail), [fail]);
-
-  useEffect(() => { const t = setTimeout(loadSongs, 200); return () => clearTimeout(t); }, [loadSongs]);
-  useEffect(() => { loadPlaylists(); }, [loadPlaylists]);
+  useEffect(() => { loadSongs(); loadPlaylists(); }, [loadSongs, loadPlaylists]);
+  useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(""), 2500); return () => clearTimeout(t); } }, [notice]);
   useEffect(() => { if (error) { const t = setTimeout(() => setError(""), 6000); return () => clearTimeout(t); } }, [error]);
 
+  useEffect(() => { // look for active rooms while we are not in one
+    if (room) { setRooms([]); return; }
+    let alive = true;
+    const load = () => api.rooms().then((r) => alive && setRooms(r)).catch(() => {});
+    load();
+    const t = setInterval(load, 8000);
+    return () => { alive = false; clearInterval(t); };
+  }, [room]);
+
+  const byId = useMemo(() => Object.fromEntries(allSongs.map((s) => [s.id, s])), [allSongs]);
   const playlist = playlists.find((p) => p.id === plId);
   useEffect(() => { if (plId && !playlist && playlists.length) setPlId(0); }, [plId, playlist, playlists]);
 
-  const view = useMemo(
-    () => (playlist ? songs.filter((s) => playlist.songIds.includes(s.id)) : songs),
-    [songs, playlist]
-  );
-  const nowSong = songs.find((s) => s.id === nowId);
+  const view = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    const base = playlist ? playlist.songIds.map((id) => byId[id]).filter(Boolean) : allSongs;
+    return term ? base.filter((s) => `${s.title} ${s.description}`.toLowerCase().includes(term)) : base;
+  }, [allSongs, byId, playlist, q]);
+  // Next/previous follow the list you started from, so searching or switching lists never interrupts the music
+  const ctxSongs = useMemo(() => (ctx ? ctx.map((id) => byId[id]).filter(Boolean) : view), [ctx, byId, view]);
+  byIdRef.current = byId;
+  const nowSong = byId[nowId];
   const nowInView = view.some((s) => s.id === nowId);
+  const queueItems = queue.map((id, index) => ({ song: byId[id], index })).filter((x) => x.song);
+
+  useEffect(() => { if (nowId != null) shuffleBag.current.add(nowId); }, [nowId]);
+
+  /* ---- sharing changes with the room ---- */
+  const notifyLibrary = () => connRef.current?.invoke("LibraryChanged").catch(() => {});
+  const changed = () => { loadSongs(); loadPlaylists(); notifyLibrary(); };
+
+  /* ---- listen together ---- */
+  const pos = () => audioRef.current?.currentTime ?? 0;
+  function sendRoom(songId, isPlaying, position, popQueue = false) {
+    // In a room nothing changes locally until the server echoes the new state back to everyone
+    connRef.current?.invoke("SetState", { songId, playing: isPlaying, position, expectedSongId: nowIdRef.current, popQueue }).catch(fail);
+  }
+  function applyRemote(st) {
+    setNowId(st.songId ?? null);
+    setPlaying(!!st.playing && st.songId != null);
+    setQueue(st.queue ?? []);
+    if (st.songId != null && !byIdRef.current[st.songId]) loadSongs(); // someone just added this song
+    const a = audioRef.current;
+    if (st.songId != null && st.songId === nowIdRef.current && a && a.readyState >= 1) {
+      if (Math.abs(a.currentTime - st.position) > 1) a.currentTime = st.position;
+      pendingSeek.current = null;
+    } else {
+      pendingSeek.current = st.position; // applied when the new song has loaded
+    }
+  }
+  function leaveRoom() {
+    connRef.current?.stop();
+    connRef.current = null;
+    setRoom(null);
+  }
+  async function joinRoom(code) {
+    leaveRoom();
+    try {
+      const conn = new signalR.HubConnectionBuilder()
+        .withUrl(hubUrl(), { accessTokenFactory: () => getAuth()?.token || "" })
+        .withAutomaticReconnect()
+        .build();
+      conn.on("State", applyRemote);
+      conn.on("Members", (members) => setRoom((r) => (r ? { ...r, members } : r)));
+      conn.on("Queue", (ids) => setQueue(ids));
+      conn.on("Library", () => { loadSongs(); loadPlaylists(); });
+      await conn.start();
+      const snap = await conn.invoke("Join", code);
+      conn.onreconnected(async () => applyRemote(await conn.invoke("Join", snap.code)));
+      connRef.current = conn;
+      setRoom({ code: snap.code, members: snap.members });
+      applyRemote(snap);
+      return true;
+    } catch (e) {
+      fail(new Error((e.message || "").replace(/^.*HubException: /, "") || "Couldn't join the room."));
+      return false;
+    }
+  }
+  useEffect(() => {
+    const c = new URLSearchParams(location.search).get("room"); // invite links look like ?room=ABCD
+    if (c) joinRoom(c);
+    return () => connRef.current?.stop();
+  }, []);
 
   /* ---- playback ---- */
+  const togglePlay = () => (room ? sendRoom(nowId, !playing, pos()) : setPlaying(!playing));
+  const seekTo = (p) => {
+    if (room) sendRoom(nowId, playing, p);
+    else if (audioRef.current) audioRef.current.currentTime = p;
+  };
+  function onLoaded() {
+    if (pendingSeek.current != null && audioRef.current) {
+      audioRef.current.currentTime = pendingSeek.current;
+      pendingSeek.current = null;
+    }
+  }
   function step(dir) {
-    if (!view.length) return;
-    const idx = view.findIndex((s) => s.id === nowId);
+    const queued = dir === 1 ? queue.find((id) => byId[id]) : undefined; // queued songs go first
+    if (queued !== undefined) {
+      if (room) return sendRoom(queued, true, 0, true);
+      setQueue((cur) => cur.slice(cur.indexOf(queued) + 1));
+      setNowId(queued);
+      setPlaying(true);
+      return;
+    }
+    const list = ctxSongs;
+    if (!list.length) return;
+    const idx = list.findIndex((s) => s.id === nowId);
     let pick;
     if (shuffle && dir === 1) {
-      const pool = view.length > 1 ? view.filter((s) => s.id !== nowId) : view;
+      // every song plays once per round, so the same few songs can't keep coming back
+      const bag = shuffleBag.current;
+      let pool = list.filter((s) => !bag.has(s.id));
+      if (!pool.length) {
+        bag.clear();
+        if (nowId != null) bag.add(nowId);
+        pool = list.length > 1 ? list.filter((s) => s.id !== nowId) : list;
+      }
       pick = pool[Math.floor(Math.random() * pool.length)];
     } else {
-      pick = view[(Math.max(idx, 0) + dir + view.length) % view.length];
+      pick = list[(Math.max(idx, 0) + dir + list.length) % list.length];
     }
-    if (pick.id === nowId) return setPlaying(false); // a one-song list just stops
+    if (pick.id === nowId) return room ? sendRoom(nowId, false, 0) : setPlaying(false); // a one-song list just stops
+    if (room) return sendRoom(pick.id, true, 0);
     setNowId(pick.id);
     setPlaying(true);
   }
-  function playSong(s) {
+  function playSong(s) { // the number/play button: starts the song, or pauses it if it is already playing
+    if (s.id !== nowId) { setCtx(view.map((x) => x.id)); shuffleBag.current.clear(); }
+    if (room) return s.id === nowId ? sendRoom(s.id, !playing, pos()) : sendRoom(s.id, true, 0);
     if (s.id === nowId) return setPlaying(!playing);
     setNowId(s.id);
     setPlaying(true);
   }
+  function startSong(s) { // double-click: always plays, never pauses
+    if (s.id !== nowId) { setCtx(view.map((x) => x.id)); shuffleBag.current.clear(); }
+    if (room) return sendRoom(s.id, true, s.id === nowId ? pos() : 0);
+    setNowId(s.id);
+    setPlaying(true);
+  }
   function heroPlay() {
-    if (nowInView) return setPlaying(!playing);
+    if (nowInView) return togglePlay();
     if (!view.length) return;
     playSong(shuffle ? view[Math.floor(Math.random() * view.length)] : view[0]);
   }
   function toggleShuffle() {
     const on = !shuffle;
     setShuffle(on);
+    shuffleBag.current = new Set(nowId != null ? [nowId] : []);
     if (on && !playing && view.length) playSong(view[Math.floor(Math.random() * view.length)]);
   }
 
-  /* ---- playlists ---- */
+  function previewSong(s) { // used by the "add songs" window: tap a song to hear it
+    if (room) return s.id === nowId ? sendRoom(s.id, !playing, pos()) : sendRoom(s.id, true, 0);
+    if (s.id === nowId) return setPlaying(!playing);
+    setNowId(s.id);
+    setPlaying(true);
+  }
+  function togglePick(song, isOn) { // check / uncheck a song in the open playlist right away
+    const p = playlist;
+    if (!p) return;
+    setPlaylists((ps) => ps.map((x) => (x.id === p.id
+      ? { ...x, songIds: isOn ? x.songIds.filter((id) => id !== song.id) : [...x.songIds, song.id] }
+      : x)));
+    (isOn ? api.removeFromPlaylist(p.id, song.id) : api.addToPlaylist(p.id, song.id))
+      .then(notifyLibrary)
+      .catch((e) => { fail(e); loadPlaylists(); });
+  }
+  async function uploaded(ids) { // songs uploaded from inside a playlist go into that playlist too
+    const target = modal?.toPlaylist;
+    if (target && ids.length) {
+      try { await Promise.all(ids.map((id) => api.addToPlaylist(target, id))); } catch (e) { fail(e); }
+    }
+    changed();
+  }
+
+  /* ---- queue and playlists ---- */
+  function queueOp(op, songId = null, index = -1) {
+    if (room) return connRef.current?.invoke("QueueEdit", { op, songId, index }).catch(fail);
+    setQueue((cur) => editQueue(cur, op, songId, index));
+  }
   const run = (fn) => async (...a) => { try { await fn(...a); } catch (e) { fail(e); } };
-  const addTo = run(async (pid, sid) => { await api.addToPlaylist(pid, sid); await loadPlaylists(); });
-  const removeFrom = run(async (pid, sid) => { await api.removeFromPlaylist(pid, sid); await loadPlaylists(); });
+  const addTo = run(async (pid, sid, name) => {
+    await api.addToPlaylist(pid, sid);
+    await loadPlaylists();
+    notifyLibrary();
+    setNotice(`Added to ${name || playlists.find((p) => p.id === pid)?.name || "the playlist"}`);
+  });
+  const removeFrom = run(async (pid, sid) => { await api.removeFromPlaylist(pid, sid); await loadPlaylists(); notifyLibrary(); });
+  function openAdd(song, el) { setMenu({ song, rect: el.getBoundingClientRect() }); }
+  const toggleInPlaylist = run(async (p, song) => {
+    if (p.songIds.includes(song.id)) { await api.removeFromPlaylist(p.id, song.id); setNotice(`Removed from ${p.name}`); }
+    else { await api.addToPlaylist(p.id, song.id); setNotice(`Added to ${p.name}`); }
+    await loadPlaylists();
+    notifyLibrary();
+  });
+  function dropOnPlaylist(e, p) { // drag a song row onto a playlist in the sidebar
+    e.preventDefault();
+    setDropId(0);
+    const id = Number(e.dataTransfer.getData("text/plain"));
+    if (id) addTo(p.id, id, p.name);
+  }
 
   /* ---- header colour ---- */
   const heroCover = playlistCoverUrl(playlist);
   const avg = useAvgColor(heroCover);
   const base = avg ? `color-mix(in srgb, ${avg} 75%, #000)` : `hsl(${playlist ? hue(playlist.name) : 150} 42% 30%)`;
-  const canEditPl = playlist && playlist.ownerId === auth.userId;
+  const canEditPl = playlist && (playlist.isShared || playlist.ownerId === auth.userId);
+  const shared = playlists.filter((p) => p.isShared);
+  const mine = playlists.filter((p) => !p.isShared);
+
+  const PlButton = (p) => (
+    <button key={p.id} className={"navbtn" + (plId === p.id ? " on" : "") + (dropId === p.id ? " drop" : "")} onClick={() => setPlId(p.id)}
+      onDragOver={(e) => { e.preventDefault(); setDropId(p.id); }} onDragLeave={() => setDropId(0)} onDrop={(e) => dropOnPlaylist(e, p)}>
+      <Cover src={playlistCoverUrl(p)} title={p.name} size={48} />
+      <span><b>{!p.isShared && <span className="lock"><Icon name="lock" size={12} /></span>}{p.name}</b><small className="muted">{p.songIds.length} song{p.songIds.length === 1 ? "" : "s"}</small></span>
+    </button>
+  );
 
   return (
     <div className="app">
       <aside className="side">
         <div className="brand"><span className="logo"><Icon name="music" size={18} /></span> Friend Tunes</div>
         <button className={"navbtn" + (plId === 0 ? " on" : "")} onClick={() => setPlId(0)}>
-          <Cover title="All songs" size={48} icon /><span><b>All songs</b><small className="muted">{songs.length} in the library</small></span>
+          <Cover title="All songs" size={48} icon /><span><b>All songs</b><small className="muted">{allSongs.length} in the library</small></span>
         </button>
         <div className="sidehead">
-          <span>Playlists</span>
-          <button className="ib" onClick={() => setModal({ type: "playlist", playlist: null })} aria-label="New playlist" title="New playlist"><Icon name="plus" /></button>
+          <span>Shared playlists</span>
+          <button className="ib" onClick={() => setModal({ type: "playlist", playlist: null, shared: true })} aria-label="New shared playlist" title="New shared playlist"><Icon name="plus" /></button>
         </div>
         <div className="pllist">
-          {playlists.map((p) => (
-            <button key={p.id} className={"navbtn" + (plId === p.id ? " on" : "")} onClick={() => setPlId(p.id)}>
-              <Cover src={playlistCoverUrl(p)} title={p.name} size={48} />
-              <span><b>{p.name}</b><small className="muted">Playlist · {p.songIds.length} song{p.songIds.length === 1 ? "" : "s"}</small></span>
-            </button>
-          ))}
-          {!playlists.length && <p className="muted small pad">Make a playlist for a mood, a trip or a person.</p>}
+          {shared.map(PlButton)}
+          {!shared.length && <p className="muted small pad">Playlists everyone can add songs to.</p>}
+        </div>
+        <div className="sidehead">
+          <span>My playlists</span>
+          <button className="ib" onClick={() => setModal({ type: "playlist", playlist: null, shared: false })} aria-label="New personal playlist" title="New personal playlist"><Icon name="plus" /></button>
+        </div>
+        <div className="pllist">
+          {mine.map(PlButton)}
+          {!mine.length && <p className="muted small pad">Only you can see these.</p>}
         </div>
       </aside>
 
@@ -107,15 +312,40 @@ function Library({ auth, onLogout }) {
           <label className="searchbox"><Icon name="search" size={18} />
             <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search titles and descriptions" aria-label="Search songs" />
           </label>
-          <div className="user"><span className="avatar" aria-hidden="true">{auth.username.charAt(0).toUpperCase()}</span>
+          <div className="user">
+            <button className={"btn ghost sm" + (room ? " live" : "")} onClick={() => setModal({ type: "room" })}>
+              <Icon name="headphones" size={16} /> <span className="lbl">{room ? `Room ${room.code}` : "Listen together"}</span>{!room && rooms.length > 0 && <span className="dot" title="Friends are listening together" />}
+            </button>
+            <span className="avatar" aria-hidden="true">{auth.username.charAt(0).toUpperCase()}</span>
             <span className="uname">{auth.username}</span>
             <button className="link" onClick={onLogout}>Log out</button></div>
         </div>
 
+        {!room && rooms.filter((r) => !dismissed.includes(r.code)).slice(0, 1).map((r) => (
+          <div className="roombar" key={r.code}>
+            <Icon name="headphones" size={18} />
+            <span><b>{r.members.join(", ")}</b> {r.members.length > 1 ? "are" : "is"} listening together
+              {r.songId != null && byId[r.songId] ? <> · {byId[r.songId].title}</> : null}
+              {rooms.length > 1 ? ` (+${rooms.length - 1} more room${rooms.length > 2 ? "s" : ""})` : ""}</span>
+            <button className="btn primary sm" onClick={() => joinRoom(r.code)}>Join</button>
+            <button className="ib" onClick={() => setDismissed((d) => [...d, r.code])} aria-label="Hide this" title="Hide"><Icon name="close" size={16} /></button>
+          </div>
+        ))}
+        {room && (
+          <div className="roombar">
+            <Icon name="headphones" size={18} />
+            <span><b>Room {room.code}</b> · {room.members.join(", ")} listening</span>
+            <button className="link" onClick={() => setModal({ type: "room" })}>Invite</button>
+            <button className="link" onClick={leaveRoom}>Leave</button>
+          </div>
+        )}
+
         <section className="hero">
           <Cover src={heroCover} title={playlist ? playlist.name : "All songs"} size={176} icon={!playlist} round={6} />
           <div className="heroinfo">
-            <span className="small">{playlist ? "Playlist" : "Library"}</span>
+            <span className="small">
+              {playlist ? (playlist.isShared ? "Shared playlist" : <><span className="lock"><Icon name="lock" size={13} /></span>Personal playlist</>) : "Library"}
+            </span>
             <h1>{playlist ? playlist.name : "All songs"}</h1>
             <span className="small muted2">{view.length} song{view.length === 1 ? "" : "s"}{q && " found"}</span>
           </div>
@@ -126,7 +356,8 @@ function Library({ auth, onLogout }) {
             <Icon name={nowInView && playing ? "pause" : "play"} size={28} />
           </button>
           <button className={"ib big" + (shuffle ? " on" : "")} onClick={toggleShuffle} aria-pressed={shuffle} aria-label="Shuffle" title="Shuffle"><Icon name="shuffle" size={26} /></button>
-          <button className="btn ghost" onClick={() => setModal({ type: "add" })}><Icon name="plus" size={16} /> Add songs</button>
+          <button className="btn ghost" onClick={() => setModal(playlist ? { type: "pick" } : { type: "add" })}><Icon name="plus" size={16} /> Add songs</button>
+          <button className="btn ghost mobonly" onClick={() => setModal({ type: "playlist", playlist: null, shared: true })}><Icon name="plus" size={16} /> New playlist</button>
           {canEditPl && <button className="btn ghost" onClick={() => setModal({ type: "playlist", playlist })}><Icon name="edit" size={16} /> Edit playlist</button>}
         </div>
 
@@ -135,29 +366,22 @@ function Library({ auth, onLogout }) {
           {view.map((s, i) => {
             const isNow = s.id === nowId;
             return (
-              <div key={s.id} className={"row" + (isNow ? " now" : "")} onDoubleClick={() => playSong(s)}>
+              <div key={s.id} className={"row" + (isNow ? " now" : "")} draggable={canDrag}
+                onDragStart={(e) => { e.dataTransfer.setData("text/plain", String(s.id)); e.dataTransfer.effectAllowed = "copy"; }}>
                 <button className="c1 idx" onClick={() => playSong(s)} aria-label={`${isNow && playing ? "Pause" : "Play"} ${s.title}`}>
                   <span className="n">{isNow && playing ? "♪" : i + 1}</span>
                   <span className="pi"><Icon name={isNow && playing ? "pause" : "play"} size={18} /></span>
                 </button>
-                <div className="rt">
+                <div className="rt" onDoubleClick={() => startSong(s)}>
                   <Cover src={songCoverUrl(s)} title={s.title} size={44} />
                   <div className="rtext"><div className="rtitle">{s.title}</div><div className="muted rsub">{s.addedBy}</div></div>
                 </div>
                 <div className="cdesc muted desc">{s.description}</div>
                 <div className="cby muted">{s.addedBy}</div>
                 <div className="ract">
-                  {playlist ? (
-                    <button className="link" onClick={() => removeFrom(plId, s.id)}>Remove</button>
-                  ) : playlists.length > 0 && (
-                    <select className="addsel" value="" onChange={(e) => e.target.value && addTo(Number(e.target.value), s.id)} aria-label={`Add ${s.title} to a playlist`}>
-                      <option value="">+ Playlist</option>
-                      {playlists.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
-                  )}
-                  {s.addedById === auth.userId && (
-                    <button className="ib" onClick={() => setModal({ type: "song", song: s })} aria-label={`Edit ${s.title}`} title="Edit"><Icon name="edit" size={18} /></button>
-                  )}
+                  {playlist ? <button className="link" onClick={() => removeFrom(plId, s.id)}>Remove</button> : <span />}
+                  <button className="ib always" onClick={(e) => openAdd(s, e.currentTarget)} aria-label={`Add ${s.title} to the queue or a playlist`} title="Add to queue or playlist"><Icon name="plus" size={20} /></button>
+                  <button className="ib" onClick={() => setModal({ type: "song", song: s })} aria-label={`Edit ${s.title}`} title="Edit"><Icon name="edit" size={18} /></button>
                 </div>
               </div>
             );
@@ -165,28 +389,51 @@ function Library({ auth, onLogout }) {
           {!view.length && (
             <div className="empty">
               <Icon name="music" size={40} />
-              <p>{q ? "Nothing matches that search." : playlist ? "This playlist is empty. Add songs from All songs." : "No songs yet. Add the first one."}</p>
-              {!q && !playlist && <button className="btn primary" onClick={() => setModal({ type: "add" })}>Add songs</button>}
+              <p>{q ? "Nothing matches that search." : playlist ? "This playlist is empty. Use \"Add songs\" to pick some from the library." : "No songs yet. Add the first one."}</p>
+              {!q && <button className="btn primary" onClick={() => setModal(playlist ? { type: "pick" } : { type: "add" })}>Add songs</button>}
             </div>
           )}
         </div>
       </main>
 
       <Player song={nowSong} coverUrl={songCoverUrl(nowSong)} playing={playing} setPlaying={setPlaying}
-        shuffle={shuffle} toggleShuffle={toggleShuffle} onNext={() => step(1)} onPrev={() => step(-1)} />
+        shuffle={shuffle} toggleShuffle={toggleShuffle} onNext={() => step(1)} onPrev={() => step(-1)}
+        audioRef={audioRef} onTogglePlay={togglePlay} onSeek={seekTo} onLoaded={onLoaded}
+        onQueue={() => setModal({ type: "queue" })} queueCount={queueItems.length}
+        onAdd={(e) => nowSong && openAdd(nowSong, e.currentTarget)} />
 
+      {menu && (
+        <AddMenu rect={menu.rect} song={menu.song} playlists={playlists} onClose={() => setMenu(null)}
+          onQueue={(op) => { queueOp(op, menu.song.id); setNotice(op === "next" ? "Playing next" : "Added to the queue"); setMenu(null); }}
+          onToggle={(p) => toggleInPlaylist(p, menu.song)}
+          onNew={() => { setModal({ type: "playlist", playlist: null, shared: true, thenAdd: menu.song.id }); setMenu(null); }} />
+      )}
+      {notice && <div className="toast ok" role="status">{notice}</div>}
       {error && <div className="toast" role="alert" onClick={() => setError("")}>{error}</div>}
 
-      {modal?.type === "add" && <AddSongsModal onClose={() => setModal(null)} onChange={loadSongs} onError={fail} />}
+      {modal?.type === "queue" && (
+        <QueueModal nowSong={nowSong} coverOf={songCoverUrl} items={queueItems} inRoom={!!room} onClose={() => setModal(null)}
+          onUp={(i) => queueOp("up", null, i)} onRemove={(i) => queueOp("remove", null, i)} onClear={() => queueOp("clear")} />
+      )}
+      {modal?.type === "room" && <RoomModal room={room} rooms={rooms} titleOf={(id) => byId[id]?.title} onClose={() => setModal(null)} onJoin={joinRoom} onLeave={leaveRoom} />}
+      {modal?.type === "pick" && playlist && (
+        <PickerModal playlist={playlist} songs={allSongs} coverOf={songCoverUrl} nowId={nowId} playing={playing} inRoom={!!room}
+          onPreview={previewSong} onToggle={togglePick} onClose={() => setModal(null)}
+          onUpload={() => setModal({ type: "add", toPlaylist: playlist.id })} />
+      )}
+      {modal?.type === "add" && (
+        <AddSongsModal onClose={() => setModal(modal.toPlaylist ? { type: "pick" } : null)} onChange={uploaded} onError={fail}
+          playlistName={modal.toPlaylist ? playlists.find((p) => p.id === modal.toPlaylist)?.name : null} />
+      )}
       {modal?.type === "song" && (
-        <SongModal song={modal.song} coverUrl={songCoverUrl(modal.song)} onClose={() => setModal(null)} onError={fail}
-          onSaved={() => { setModal(null); loadSongs(); }}
-          onDeleted={() => { if (nowId === modal.song.id) { setNowId(null); setPlaying(false); } setModal(null); loadSongs(); loadPlaylists(); }} />
+        <SongModal song={modal.song} coverUrl={songCoverUrl(modal.song)} canDelete={modal.song.addedById === auth.userId} uploader={modal.song.addedBy} onClose={() => setModal(null)} onError={fail}
+          onSaved={() => { setModal(null); changed(); }}
+          onDeleted={() => { if (nowId === modal.song.id) { setNowId(null); setPlaying(false); } setModal(null); changed(); }} />
       )}
       {modal?.type === "playlist" && (
-        <PlaylistModal playlist={modal.playlist} coverUrl={playlistCoverUrl(modal.playlist)} onClose={() => setModal(null)} onError={fail}
-          onSaved={async (id) => { setModal(null); await loadPlaylists(); setPlId(id); }}
-          onDeleted={() => { setModal(null); setPlId(0); loadPlaylists(); }} />
+        <PlaylistModal playlist={modal.playlist} defaultShared={modal.shared} isOwner={!modal.playlist || modal.playlist.ownerId === auth.userId} coverUrl={playlistCoverUrl(modal.playlist)} onClose={() => setModal(null)} onError={fail}
+          onSaved={async (id) => { const add = modal.thenAdd; setModal(null); await loadPlaylists(); notifyLibrary(); if (add) await addTo(id, add, "your new playlist"); setPlId(id); }}
+          onDeleted={() => { setModal(null); setPlId(0); changed(); }} />
       )}
     </div>
   );

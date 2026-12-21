@@ -35,6 +35,7 @@ export const api = {
   updateSong: (id, formData) => req(`/songs/${id}`, { method: "PUT", body: formData }),
   deleteSong: (id) => req(`/songs/${id}`, { method: "DELETE" }),
   playlists: () => req("/playlists"),
+  rooms: () => req("/rooms"),
   createPlaylist: (formData) => req("/playlists", { method: "POST", body: formData }),
   updatePlaylist: (id, formData) => req(`/playlists/${id}`, { method: "PUT", body: formData }),
   deletePlaylist: (id) => req(`/playlists/${id}`, { method: "DELETE" }),
@@ -44,6 +45,8 @@ export const api = {
 
 // <audio> can't send an Authorization header, so the token rides in the URL
 export const audioUrl = (id) => `${BASE}/api/songs/${id}/audio?access_token=${getAuth()?.token}`;
+
+export const hubUrl = () => `${BASE}/hubs/room`;
 
 // Cover images are <img> tags, so they use the same token-in-URL trick. `v` changes when the image does.
 const tok = () => getAuth()?.token;

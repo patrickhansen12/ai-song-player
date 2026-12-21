@@ -1,7 +1,0 @@
-**/node_modules
-**/bin
-**/obj
-backend/uploads
-backend/wwwroot
-*.db
-.git

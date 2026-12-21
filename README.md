@@ -41,9 +41,16 @@ Free Render services may sleep when idle, so the first visit can be slow; check 
 **Optional: React on Netlify instead.** Deploy the API on Render, set `AllowedOrigins` to your Netlify address,
 then import the repo on Netlify (`netlify.toml` is set up) and add `VITE_API_URL` = your Render address.
 
+## Listen together
+Click **Listen together** (top right) to start a room, then send the invite link or code to your friends.
+Everyone in a room hears the same song at the same position, and anyone can play, pause, seek or skip.
+It uses a live connection (SignalR/WebSockets), which Render supports. Rooms live in the server's memory,
+so they reset when the server restarts or goes to sleep.
+
 ## Notes
 - Only upload music you have the right to share with your group.
-- Any friend can add songs to any playlist; only the uploader can edit or delete a song, only the creator a playlist.
+- Every friend can edit any song (title, description, cover) and any shared playlist. Only the person who uploaded a song can delete it, and only the creator can delete a playlist or turn a shared playlist into a personal one.
+- In a playlist, **Add songs** opens a window with the whole library: tap a cover to hear a song, tap the circle to add or remove it. **Upload new songs** inside that window also adds the new songs to the playlist.
 - "Add songs" accepts many audio files at once; titles are guessed from the filenames.
 - Settings can be given as environment variables: `Jwt__Key`, `InviteCode`, `ConnectionStrings__Db`,
   `Supabase__Url`, `Supabase__ServiceKey`, `Supabase__Bucket`, `MaxUploadBytes`, `AllowedOrigins`.

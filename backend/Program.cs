@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -5,6 +6,8 @@ using System.Text.Json;
 using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -43,12 +46,13 @@ static string NormalizeConn(string c)
 
 builder.Services.AddDbContext<AppDb>(o => o.UseNpgsql(NormalizeConn(dbConn)));
 builder.Services.AddHttpClient<StorageService>();
+builder.Services.AddSignalR();
 builder.Services.AddAuthorization();
 // Only needed when the React site is hosted somewhere else (e.g. Netlify): AllowedOrigins=https://my-site.netlify.app
 var origins = (cfg["AllowedOrigins"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 {
-    if (origins.Length > 0) p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod();
+    if (origins.Length > 0) p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
 }));
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
 {
@@ -66,7 +70,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         OnMessageReceived = ctx =>
         {
             var p = ctx.HttpContext.Request.Path.Value ?? "";
-            if ((p.StartsWith("/api/songs/") || p.StartsWith("/api/playlists/")) && (p.EndsWith("/audio") || p.EndsWith("/cover")))
+            if (p.StartsWith("/hubs/") || ((p.StartsWith("/api/songs/") || p.StartsWith("/api/playlists/")) && (p.EndsWith("/audio") || p.EndsWith("/cover"))))
                 ctx.Token = ctx.Request.Query["access_token"];
             return Task.CompletedTask;
         }
@@ -84,6 +88,8 @@ using (var scope = app.Services.CreateScope())
     startupDb.Database.ExecuteSqlRaw("CREATE SCHEMA IF NOT EXISTS friendtunes");
     try { startupDb.GetService<IRelationalDatabaseCreator>().CreateTables(); }
     catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.DuplicateTable) { }
+    // Upgrade older databases: playlists were all shared before personal playlists existed
+    startupDb.Database.ExecuteSqlRaw("ALTER TABLE friendtunes.\"Playlists\" ADD COLUMN IF NOT EXISTS \"IsShared\" boolean NOT NULL DEFAULT TRUE");
     try { await scope.ServiceProvider.GetRequiredService<StorageService>().EnsureBucket(); }
     catch (Exception e) { app.Logger.LogWarning("Could not check the storage bucket: {Message}", e.Message); }
 }
@@ -224,7 +230,6 @@ api.MapPut("/songs/{id:int}", async (int id, HttpRequest req, AppDb db, ClaimsPr
 {
     var s = await db.Songs.FindAsync(id);
     if (s is null) return Results.NotFound();
-    if (s.UploadedById != UserId(me)) return Err("Only the person who added a song can edit it.", 403);
     var form = await req.ReadFormAsync();
     var title = form["title"].ToString().Trim();
     if (title == "") return Err("A title is required.");
@@ -260,11 +265,14 @@ api.MapDelete("/songs/{id:int}", async (int id, AppDb db, ClaimsPrincipal me, St
 });
 
 // ---------- Playlists (shared by all friends) ----------
-api.MapGet("/playlists", async (AppDb db) =>
-    await db.Playlists.OrderBy(p => p.Id)
+api.MapGet("/playlists", async (AppDb db, ClaimsPrincipal me) =>
+{
+    var uid = UserId(me);
+    return await db.Playlists.Where(p => p.IsShared || p.OwnerId == uid).OrderBy(p => p.Id)
         .Select(p => new PlaylistDto(p.Id, p.Name,
-            p.Songs.OrderBy(x => x.AddedAt).Select(x => x.SongId).ToList(), p.Cover, p.OwnerId))
-        .ToListAsync());
+            p.Songs.OrderBy(x => x.AddedAt).Select(x => x.SongId).ToList(), p.Cover, p.OwnerId, p.IsShared))
+        .ToListAsync();
+});
 
 api.MapPost("/playlists", async (HttpRequest req, AppDb db, ClaimsPrincipal me, StorageService st) =>
 {
@@ -273,23 +281,26 @@ api.MapPost("/playlists", async (HttpRequest req, AppDb db, ClaimsPrincipal me, 
     if (name == "") return Err("Give the playlist a name.");
     var (cover, coverError) = await SaveCover(form.Files["cover"], st);
     if (coverError is not null) return Err(coverError);
-    var p = new Playlist { Name = name, Cover = cover, OwnerId = UserId(me) };
+    var p = new Playlist { Name = name, Cover = cover, OwnerId = UserId(me), IsShared = form["shared"] != "false" };
     db.Playlists.Add(p);
     await db.SaveChangesAsync();
-    return Results.Ok(new PlaylistDto(p.Id, p.Name, new List<int>(), p.Cover, p.OwnerId));
+    return Results.Ok(new PlaylistDto(p.Id, p.Name, new List<int>(), p.Cover, p.OwnerId, p.IsShared));
 });
 
 api.MapPut("/playlists/{id:int}", async (int id, HttpRequest req, AppDb db, ClaimsPrincipal me, StorageService st) =>
 {
     var p = await db.Playlists.FindAsync(id);
     if (p is null) return Results.NotFound();
-    if (p.OwnerId != UserId(me)) return Err("Only the creator can edit a playlist.", 403);
+    // Shared playlists can be edited by everyone; personal ones only by their creator. Deleting stays with the creator.
+    var isOwner = p.OwnerId == UserId(me);
+    if (!isOwner && !p.IsShared) return Results.NotFound();
     var form = await req.ReadFormAsync();
     var name = form["name"].ToString().Trim();
     if (name == "") return Err("Give the playlist a name.");
     var (cover, coverError) = await SaveCover(form.Files["cover"], st);
     if (coverError is not null) return Err(coverError);
     p.Name = name;
+    if (isOwner) p.IsShared = form["shared"] != "false";
     var oldCover = p.Cover;
     if (cover is not null) p.Cover = cover;
     else if (form["removeCover"] == "true") p.Cover = null;
@@ -298,8 +309,12 @@ api.MapPut("/playlists/{id:int}", async (int id, HttpRequest req, AppDb db, Clai
     return Results.Ok(new { p.Id });
 });
 
-api.MapGet("/playlists/{id:int}/cover", async (int id, AppDb db, StorageService st, HttpContext ctx) =>
-    await SignedRedirect((await db.Playlists.FindAsync(id))?.Cover, st, ctx, cache: true));
+api.MapGet("/playlists/{id:int}/cover", async (int id, AppDb db, StorageService st, HttpContext ctx, ClaimsPrincipal me) =>
+{
+    var p = await db.Playlists.FindAsync(id);
+    if (p is null || (!p.IsShared && p.OwnerId != UserId(me))) return Results.NotFound();
+    return await SignedRedirect(p.Cover, st, ctx, cache: true);
+});
 
 api.MapDelete("/playlists/{id:int}", async (int id, AppDb db, ClaimsPrincipal me, StorageService st) =>
 {
@@ -312,9 +327,10 @@ api.MapDelete("/playlists/{id:int}", async (int id, AppDb db, ClaimsPrincipal me
     return Results.NoContent();
 });
 
-api.MapPut("/playlists/{id:int}/songs/{songId:int}", async (int id, int songId, AppDb db) =>
+api.MapPut("/playlists/{id:int}/songs/{songId:int}", async (int id, int songId, AppDb db, ClaimsPrincipal me) =>
 {
-    if (!await db.Playlists.AnyAsync(p => p.Id == id) || !await db.Songs.AnyAsync(s => s.Id == songId))
+    var pl = await db.Playlists.FindAsync(id);
+    if (pl is null || (!pl.IsShared && pl.OwnerId != UserId(me)) || !await db.Songs.AnyAsync(s => s.Id == songId))
         return Results.NotFound();
     if (!await db.PlaylistSongs.AnyAsync(x => x.PlaylistId == id && x.SongId == songId))
     {
@@ -324,8 +340,10 @@ api.MapPut("/playlists/{id:int}/songs/{songId:int}", async (int id, int songId, 
     return Results.NoContent();
 });
 
-api.MapDelete("/playlists/{id:int}/songs/{songId:int}", async (int id, int songId, AppDb db) =>
+api.MapDelete("/playlists/{id:int}/songs/{songId:int}", async (int id, int songId, AppDb db, ClaimsPrincipal me) =>
 {
+    var pl = await db.Playlists.FindAsync(id);
+    if (pl is null || (!pl.IsShared && pl.OwnerId != UserId(me))) return Results.NotFound();
     var link = await db.PlaylistSongs.FindAsync(id, songId);
     if (link is not null)
     {
@@ -335,6 +353,8 @@ api.MapDelete("/playlists/{id:int}/songs/{songId:int}", async (int id, int songI
     return Results.NoContent();
 });
 
+api.MapGet("/rooms", () => RoomHub.Active());
+app.MapHub<RoomHub>("/hubs/room"); // "Listen together" rooms
 app.MapFallbackToFile("index.html"); // serves the built React app in production
 app.Run();
 
@@ -364,6 +384,7 @@ public class Playlist
     public string Name { get; set; } = "";
     public string? Cover { get; set; }
     public int OwnerId { get; set; }
+    public bool IsShared { get; set; } = true; // shared = every friend sees and edits it; otherwise only its creator
     public List<PlaylistSong> Songs { get; set; } = new();
 }
 
@@ -396,7 +417,7 @@ public record RegisterDto(string? Username, string? Password, string? InviteCode
 public record LoginDto(string? Username, string? Password);
 public record AuthResult(string Token, int UserId, string Username);
 public record SongDto(int Id, string Title, string Description, string AddedBy, int AddedById, string? Cover);
-public record PlaylistDto(int Id, string Name, List<int> SongIds, string? Cover, int OwnerId);
+public record PlaylistDto(int Id, string Name, List<int> SongIds, string? Cover, int OwnerId, bool IsShared);
 
 /// <summary>Talks to Supabase Storage with the secret key. The key stays on the server only.</summary>
 public class StorageService
@@ -452,3 +473,133 @@ public class StorageService
         using var res = await _http.DeleteAsync($"{_base}/object/{_bucket}/{path}");
     }
 }
+
+// ---------- Listen together ----------
+/// <summary>One shared room: everybody in it hears the same song at the same position.</summary>
+public class Room
+{
+    private readonly object _lock = new();
+    private int? _songId;
+    private bool _playing;
+    private double _position;
+    private DateTime _updated = DateTime.UtcNow;
+    private readonly List<int> _queue = new();
+
+    private double Current() => _playing ? _position + (DateTime.UtcNow - _updated).TotalSeconds : _position;
+
+    public (int? SongId, bool Playing) Peek()
+    {
+        lock (_lock) return (_songId, _playing);
+    }
+
+    public RoomSnapshot Snapshot(string code, string[] members, string? by)
+    {
+        lock (_lock) return new RoomSnapshot(code, _songId, _playing, Current(), members, by, _queue.ToArray());
+    }
+
+    public RoomSnapshot? Apply(RoomCommand c, string code, string[] members, string by)
+    {
+        lock (_lock)
+        {
+            // Switching song only counts if the sender was in sync. That stops two friends'
+            // "song ended, play next" messages from clashing: the first one wins.
+            if (c.SongId != _songId && c.ExpectedSongId != _songId) return null;
+            _songId = c.SongId;
+            _playing = c.Playing && c.SongId != null;
+            _position = Math.Max(0, c.Position);
+            _updated = DateTime.UtcNow;
+            // the song that was at the front of the shared queue has now started, so take it off
+            if (c.PopQueue && _queue.Count > 0 && _queue[0] == c.SongId) _queue.RemoveAt(0);
+            return new RoomSnapshot(code, _songId, _playing, _position, members, by, _queue.ToArray());
+        }
+    }
+
+    public int[] EditQueue(QueueCommand c)
+    {
+        lock (_lock)
+        {
+            switch (c.Op)
+            {
+                case "add" when c.SongId is int a && _queue.Count < 200: _queue.Add(a); break;
+                case "next" when c.SongId is int n && _queue.Count < 200: _queue.Insert(0, n); break;
+                case "remove" when c.Index >= 0 && c.Index < _queue.Count: _queue.RemoveAt(c.Index); break;
+                case "up" when c.Index > 0 && c.Index < _queue.Count:
+                    (_queue[c.Index - 1], _queue[c.Index]) = (_queue[c.Index], _queue[c.Index - 1]);
+                    break;
+                case "clear": _queue.Clear(); break;
+            }
+            return _queue.ToArray();
+        }
+    }
+}
+
+[Authorize]
+public class RoomHub : Hub
+{
+    private static readonly ConcurrentDictionary<string, Room> Rooms = new();
+    private static readonly ConcurrentDictionary<string, (string Room, string User)> Members = new();
+
+    private static string Clean(string? code) =>
+        new string((code ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).Take(12).ToArray());
+    private static string[] Names(string room) =>
+        Members.Values.Where(m => m.Room == room).Select(m => m.User).Distinct().OrderBy(n => n).ToArray();
+
+    // Rooms that someone is in right now, so friends can join with one tap
+    public static RoomInfo[] Active() => Rooms
+        .Select(r => { var p = r.Value.Peek(); return new RoomInfo(r.Key, Names(r.Key), p.SongId, p.Playing); })
+        .Where(r => r.Members.Length > 0)
+        .ToArray();
+
+    public async Task<RoomSnapshot> Join(string code)
+    {
+        code = Clean(code);
+        if (code == "") throw new HubException("Enter a room code.");
+        await Leave();
+        var room = Rooms.GetOrAdd(code, _ => new Room());
+        Members[Context.ConnectionId] = (code, Context.User?.Identity?.Name ?? "someone");
+        await Groups.AddToGroupAsync(Context.ConnectionId, code);
+        var names = Names(code);
+        await Clients.Group(code).SendAsync("Members", names);
+        return room.Snapshot(code, names, null);
+    }
+
+    public async Task Leave()
+    {
+        if (!Members.TryRemove(Context.ConnectionId, out var m)) return;
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, m.Room);
+        var names = Names(m.Room);
+        if (names.Length == 0) Rooms.TryRemove(m.Room, out _);
+        else await Clients.Group(m.Room).SendAsync("Members", names);
+    }
+
+    public async Task SetState(RoomCommand command)
+    {
+        if (!Members.TryGetValue(Context.ConnectionId, out var m) || !Rooms.TryGetValue(m.Room, out var room)) return;
+        var snapshot = room.Apply(command, m.Room, Names(m.Room), m.User);
+        if (snapshot is not null) await Clients.Group(m.Room).SendAsync("State", snapshot);
+    }
+
+    public async Task QueueEdit(QueueCommand command)
+    {
+        if (!Members.TryGetValue(Context.ConnectionId, out var m) || !Rooms.TryGetValue(m.Room, out var room)) return;
+        await Clients.Group(m.Room).SendAsync("Queue", room.EditQueue(command)); // queue only: playback is left alone
+    }
+
+    // Tell the others in the room that songs or playlists changed, so they reload them
+    public async Task LibraryChanged()
+    {
+        if (Members.TryGetValue(Context.ConnectionId, out var m))
+            await Clients.OthersInGroup(m.Room).SendAsync("Library");
+    }
+
+    public override async Task OnDisconnectedAsync(Exception? exception)
+    {
+        await Leave();
+        await base.OnDisconnectedAsync(exception);
+    }
+}
+
+public record RoomCommand(int? SongId, bool Playing, double Position, int? ExpectedSongId, bool PopQueue = false);
+public record RoomInfo(string Code, string[] Members, int? SongId, bool Playing);
+public record QueueCommand(string Op, int? SongId, int Index);
+public record RoomSnapshot(string Code, int? SongId, bool Playing, double Position, string[] Members, string? By, int[] Queue);

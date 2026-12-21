@@ -12,6 +12,12 @@ const ICONS = {
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02z",
+  queue: "M3 10h11v2H3zm0-4h11v2H3zm0 8h7v2H3zm13-1v8l6-4z",
+  up: "M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z",
+  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  lock: "M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 0 1 6 0v2H9V6z",
+  headphones: "M12 1a9 9 0 0 0-9 9v7a3 3 0 0 0 3 3h3v-8H5v-2a7 7 0 0 1 14 0v2h-4v8h3a3 3 0 0 0 3-3v-7a9 9 0 0 0-9-9z",
+  down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z",
   edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
 };
 export const Icon = ({ name, size = 20 }) => (
@@ -102,7 +108,7 @@ function appendImage(fd, img) {
 }
 
 /* ---------- edit song ---------- */
-export function SongModal({ song, coverUrl, onClose, onSaved, onDeleted, onError }) {
+export function SongModal({ song, coverUrl, canDelete = true, uploader = "", onClose, onSaved, onDeleted, onError }) {
   const [f, setF] = useState({ title: song.title, description: song.description });
   const [img, setImg] = useState({ file: null, remove: false });
   const [busy, setBusy] = useState(false);
@@ -131,7 +137,9 @@ export function SongModal({ song, coverUrl, onClose, onSaved, onDeleted, onError
         <label>Title<input value={f.title} onChange={set("title")} required /></label>
         <label>Description<textarea rows={3} value={f.description} onChange={set("description")} /></label>
         <div className="mfoot">
-          <button type="button" className="link danger" onClick={del}>Delete song</button>
+          {canDelete
+            ? <button type="button" className="link danger" onClick={del}>Delete song</button>
+            : <span className="muted small">Only {uploader || "the uploader"} can delete this song</span>}
           <button className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
         </div>
       </form>
@@ -140,8 +148,9 @@ export function SongModal({ song, coverUrl, onClose, onSaved, onDeleted, onError
 }
 
 /* ---------- create / edit playlist ---------- */
-export function PlaylistModal({ playlist, coverUrl, onClose, onSaved, onDeleted, onError }) {
+export function PlaylistModal({ playlist, defaultShared = true, isOwner = true, coverUrl, onClose, onSaved, onDeleted, onError }) {
   const [name, setName] = useState(playlist?.name || "");
+  const [shared, setShared] = useState(playlist ? playlist.isShared : defaultShared);
   const [img, setImg] = useState({ file: null, remove: false });
   const [busy, setBusy] = useState(false);
 
@@ -151,6 +160,7 @@ export function PlaylistModal({ playlist, coverUrl, onClose, onSaved, onDeleted,
     try {
       const fd = new FormData();
       fd.append("name", name);
+      fd.append("shared", shared ? "true" : "false");
       appendImage(fd, img);
       const res = playlist ? await api.updatePlaylist(playlist.id, fd) : await api.createPlaylist(fd);
       onSaved(res.id);
@@ -166,8 +176,12 @@ export function PlaylistModal({ playlist, coverUrl, onClose, onSaved, onDeleted,
       <form onSubmit={save} className="mform">
         <ImagePicker current={coverUrl} title={name} state={img} setState={setImg} />
         <label>Name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Road trip, Sunday morning…" required autoFocus /></label>
+        {(!playlist || isOwner) && (
+          <label className="check"><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+            Shared: every friend can see it and add songs. Untick to keep it just for you.</label>
+        )}
         <div className="mfoot">
-          {playlist ? <button type="button" className="link danger" onClick={del}>Delete playlist</button> : <span />}
+          {playlist && isOwner ? <button type="button" className="link danger" onClick={del}>Delete playlist</button> : <span />}
           <button className="btn primary" disabled={busy}>{busy ? "Saving…" : playlist ? "Save" : "Create"}</button>
         </div>
       </form>
@@ -202,7 +216,7 @@ function TrackRow({ r, busy, patch }) {
   );
 }
 
-export function AddSongsModal({ onClose, onChange, onError }) {
+export function AddSongsModal({ onClose, onChange, onError, playlistName }) {
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
 
@@ -214,6 +228,7 @@ export function AddSongsModal({ onClose, onChange, onError }) {
     e.preventDefault();
     setBusy(true);
     let failed = 0;
+    const ids = [];
     for (const r of rows) {
       if (r.status === "done") continue;
       patch(r.id, { status: "uploading", error: "" });
@@ -223,7 +238,8 @@ export function AddSongsModal({ onClose, onChange, onError }) {
         fd.append("description", r.description);
         fd.append("file", r.file);
         if (r.cover) fd.append("cover", r.cover);
-        await api.upload(fd);
+        const res = await api.upload(fd);
+        ids.push(res.id);
         patch(r.id, { status: "done" });
       } catch (err) {
         failed++;
@@ -231,7 +247,7 @@ export function AddSongsModal({ onClose, onChange, onError }) {
       }
     }
     setBusy(false);
-    onChange();
+    onChange(ids);
     if (failed === 0) onClose();
     else onError(new Error(`${failed} song${failed > 1 ? "s" : ""} didn't upload. Fix them and try again.`));
   }
@@ -240,6 +256,7 @@ export function AddSongsModal({ onClose, onChange, onError }) {
   return (
     <Modal title="Add songs" onClose={busy ? () => {} : onClose}>
       <form onSubmit={submit} className="mform">
+        {playlistName && <p className="muted small">The new songs are also added to “{playlistName}”.</p>}
         <label className="drop">
           <Icon name="plus" size={28} />
           <span>{rows.length ? "Choose different files" : "Choose audio files (pick as many as you like)"}</span>
@@ -258,50 +275,231 @@ export function AddSongsModal({ onClose, onChange, onError }) {
   );
 }
 
+/* ---------- listen together ---------- */
+const randomCode = () => Array.from({ length: 4 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ"[Math.floor(Math.random() * 24)]).join("");
+
+export function RoomModal({ room, rooms = [], titleOf = () => null, onClose, onJoin, onLeave }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const link = room ? `${location.origin}${location.pathname}?room=${room.code}` : "";
+
+  async function go(c) {
+    if (!c.trim()) return;
+    setBusy(true);
+    if (await onJoin(c)) onClose(); else setBusy(false);
+  }
+  async function copy() {
+    try { await navigator.clipboard.writeText(link); setCopied(true); } catch { /* clipboard blocked */ }
+  }
+
+  return (
+    <Modal title="Listen together" onClose={onClose}>
+      {room ? (
+        <div className="mform">
+          <p className="muted">Everyone in this room hears the same song at the same moment. Anyone can play, pause, skip or seek.</p>
+          <div className="roomcode">{room.code}</div>
+          <p><b>Listening now:</b> {room.members.join(", ") || "just you"}</p>
+          <div className="mfoot">
+            <button type="button" className="link danger" onClick={() => { onLeave(); onClose(); }}>Leave room</button>
+            <button type="button" className="btn primary" onClick={copy}>{copied ? "Link copied" : "Copy invite link"}</button>
+          </div>
+        </div>
+      ) : (
+        <div className="mform">
+          <p className="muted">Start a room and send the link or code to your friends. You will all hear the same music, in sync.</p>
+          {rooms.length > 0 && (
+            <>
+              <div className="qsec muted small">Listening right now</div>
+              {rooms.map((r) => (
+                <div className="qrow" key={r.code}>
+                  <div className="qt">
+                    <b>{r.members.join(", ")}</b>
+                    <div className="muted small">Room {r.code}{r.songId != null && titleOf(r.songId) ? ` · ${r.playing ? "playing" : "paused"}: ${titleOf(r.songId)}` : ""}</div>
+                  </div>
+                  <button className="btn primary sm" disabled={busy} onClick={() => go(r.code)}>Join</button>
+                </div>
+              ))}
+              <div className="or muted small">or</div>
+            </>
+          )}
+          <button className={"btn wide " + (rooms.length ? "ghost" : "primary")} disabled={busy} onClick={() => go(randomCode())}>Start a new room</button>
+          <div className="or muted small">or join one</div>
+          <form className="inline" onSubmit={(e) => { e.preventDefault(); go(code); }}>
+            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Room code" maxLength={12} aria-label="Room code" />
+            <button className="btn ghost" disabled={busy || !code.trim()}>Join</button>
+          </form>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ---------- pick songs for a playlist ---------- */
+export function PickerModal({ playlist, songs, coverOf, nowId, playing, inRoom, onPreview, onToggle, onUpload, onClose }) {
+  const [q, setQ] = useState("");
+  const term = q.trim().toLowerCase();
+  const list = term ? songs.filter((s) => `${s.title} ${s.description}`.toLowerCase().includes(term)) : songs;
+  const inList = new Set(playlist.songIds);
+  return (
+    <Modal title={`Add songs to ${playlist.name}`} onClose={onClose}>
+      <div className="mform">
+        {inRoom && <p className="muted small">You are in a room, so tapping a song plays it for everyone.</p>}
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the library" aria-label="Search the library" autoFocus />
+        <div className="picklist">
+          {list.map((s) => {
+            const on = inList.has(s.id);
+            const isNow = s.id === nowId;
+            return (
+              <div className={"pickrow" + (on ? " on" : "")} key={s.id}>
+                <button type="button" className="pickplay" onClick={() => onPreview(s)} aria-label={`${isNow && playing ? "Pause" : "Play"} ${s.title}`}>
+                  <Cover src={coverOf(s)} title={s.title} size={48} />
+                  <span className="pickicon"><Icon name={isNow && playing ? "pause" : "play"} size={20} /></span>
+                </button>
+                <div className="qt">
+                  <div className={"rtitle" + (isNow ? " nowt" : "")}>{s.title}</div>
+                  <div className="muted small desc1">{s.description || `Added by ${s.addedBy}`}</div>
+                </div>
+                <button type="button" className={"checkbtn" + (on ? " on" : "")} onClick={() => onToggle(s, on)} aria-pressed={on}
+                  aria-label={on ? `Remove ${s.title} from the playlist` : `Add ${s.title} to the playlist`}>
+                  {on ? "✓" : <Icon name="plus" size={18} />}
+                </button>
+              </div>
+            );
+          })}
+          {!list.length && <p className="muted">Nothing matches that search.</p>}
+        </div>
+        <div className="mfoot">
+          <button type="button" className="link" onClick={onUpload}>Upload new songs</button>
+          <button type="button" className="btn primary" onClick={onClose}>Done · {playlist.songIds.length}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ---------- quick add menu ---------- */
+export function AddMenu({ rect, song, playlists, onQueue, onToggle, onNew, onClose }) {
+  useEffect(() => {
+    const k = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  const w = 250;
+  const left = Math.max(8, Math.min(rect.right - w, window.innerWidth - w - 8));
+  const est = Math.min(window.innerHeight * 0.6, 150 + playlists.length * 40);
+  const top = rect.bottom + est + 12 > window.innerHeight ? Math.max(8, rect.top - est - 6) : rect.bottom + 6;
+  const group = (label, list) => list.length > 0 && (
+    <>
+      <div className="mlabel">{label}</div>
+      {list.map((p) => {
+        const on = p.songIds.includes(song.id);
+        return (
+          <button key={p.id} className="mi" onClick={() => onToggle(p)} aria-pressed={on}>
+            <span className="qt">{p.name}</span>{on && <span className="tick" aria-label="already in this playlist">✓</span>}
+          </button>
+        );
+      })}
+    </>
+  );
+  return (
+    <>
+      <div className="menubackdrop" onMouseDown={onClose} />
+      <div className="menu" style={{ left, top }} role="menu" aria-label={`Add ${song.title}`}>
+        <div className="mlabel">Queue</div>
+        <button className="mi" onClick={() => onQueue("next")}><Icon name="queue" size={18} /> Play next</button>
+        <button className="mi" onClick={() => onQueue("add")}><Icon name="plus" size={18} /> Add to queue</button>
+        {group("Shared playlists", playlists.filter((p) => p.isShared))}
+        {group("My playlists", playlists.filter((p) => !p.isShared))}
+        <button className="mi" onClick={onNew}><Icon name="plus" size={18} /> New playlist…</button>
+      </div>
+    </>
+  );
+}
+
+/* ---------- queue ---------- */
+export function QueueModal({ nowSong, coverOf, items, onUp, onRemove, onClear, onClose, inRoom }) {
+  return (
+    <Modal title="Queue" onClose={onClose}>
+      <div className="mform">
+        {inRoom && <p className="muted small">This queue is shared with everyone in the room.</p>}
+        <div className="qsec muted small">Now playing</div>
+        {nowSong
+          ? <div className="qrow"><Cover src={coverOf(nowSong)} title={nowSong.title} size={44} /><div className="qt">{nowSong.title}</div></div>
+          : <p className="muted">Nothing is playing.</p>}
+        <div className="qsec muted small">Next in queue</div>
+        {items.length === 0 && <p className="muted">The queue is empty. Use "Add to…" on a song to queue it. Queued songs play before the rest of the list.</p>}
+        {items.map(({ song, index }) => (
+          <div className="qrow" key={index + "-" + song.id}>
+            <Cover src={coverOf(song)} title={song.title} size={44} />
+            <div className="qt">{song.title}</div>
+            <button className="ib" disabled={index === 0} onClick={() => onUp(index)} aria-label={`Move ${song.title} up`}><Icon name="up" size={18} /></button>
+            <button className="ib" onClick={() => onRemove(index)} aria-label={`Remove ${song.title} from the queue`}><Icon name="close" size={18} /></button>
+          </div>
+        ))}
+        {items.length > 0 && <div className="mfoot"><span /><button className="link" onClick={onClear}>Clear queue</button></div>}
+      </div>
+    </Modal>
+  );
+}
+
 /* ---------- player bar ---------- */
-export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev }) {
-  const ref = useRef(null);
+export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, audioRef: ref }) {
   const [t, setT] = useState(0);
   const [dur, setDur] = useState(0);
   const [vol, setVol] = useState(0.8);
+  const [drag, setDrag] = useState(null); // slider value while the thumb is being dragged
+  const [open, setOpen] = useState(false); // phones: the full-screen player
 
   useEffect(() => {
     const a = ref.current;
     if (!a) return;
-    if (playing) a.play().catch(() => setPlaying(false)); else a.pause();
+    // an AbortError just means a newer play/pause replaced this one, so it must not flip the state
+    if (playing) a.play().catch((e) => { if (e?.name !== "AbortError") setPlaying(false); }); else a.pause();
   }, [playing, song?.id]);
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol, song?.id]);
   useEffect(() => { setT(0); setDur(0); }, [song?.id]);
+  useEffect(() => { if (!song) setOpen(false); }, [song]);
 
   if (!song) {
     return <footer className="player idle"><span className="muted">Pick a song to start listening</span></footer>;
   }
-  const prev = () => (ref.current.currentTime > 3 ? (ref.current.currentTime = 0) : onPrev());
-  const seek = (e) => { ref.current.currentTime = +e.target.value; setT(+e.target.value); };
+  const prev = () => (ref.current.currentTime > 3 ? onSeek(0) : onPrev());
+  const commit = () => { if (drag !== null) { onSeek(drag); setT(drag); setDrag(null); } };
+  const shown = drag ?? t;
+  const pct = dur ? (shown / dur) * 100 : 0;
 
   return (
-    <footer className="player">
+    <footer className={"player" + (open ? " open" : "")}>
       <audio ref={ref} key={song.id} src={audioUrl(song.id)}
         onTimeUpdate={(e) => setT(e.target.currentTime)}
-        onLoadedMetadata={(e) => setDur(e.target.duration)}
+        onLoadedMetadata={(e) => { setDur(e.target.duration); onLoaded(); }}
         onPlay={() => setPlaying(true)}
         onPause={(e) => !e.target.ended && setPlaying(false)}
         onEnded={onNext} />
-      <div className="pnow">
-        <Cover src={coverUrl} title={song.title} size={56} />
+      <div className="minibar" style={{ width: `${pct}%` }} />
+      <button className="ib pclose" onClick={() => setOpen(false)} aria-label="Close the full-screen player"><Icon name="down" size={28} /></button>
+      <div className="pbig"><Cover src={coverUrl} title={song.title} size={280} round={8} /></div>
+      <div className="pnow" onClick={() => setOpen(true)}>
+        <Cover src={coverUrl} title={song.title} size={44} />
         <div className="pmeta"><div className="ptitle">{song.title}</div><div className="muted">Added by {song.addedBy}</div></div>
+        <button className="ib" onClick={(e) => { e.stopPropagation(); onAdd(e); }} aria-label="Add this song to the queue or a playlist" title="Add to…"><Icon name="plus" /></button>
       </div>
+      <button className="ib minic" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={28} /></button>
       <div className="pmid">
         <div className="pctl">
           <button className={"ib" + (shuffle ? " on" : "")} onClick={toggleShuffle} aria-pressed={shuffle} aria-label="Shuffle"><Icon name="shuffle" /></button>
           <button className="ib" onClick={prev} aria-label="Previous"><Icon name="prev" size={24} /></button>
-          <button className="bigplay" onClick={() => setPlaying(!playing)} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={22} /></button>
+          <button className="bigplay" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={22} /></button>
           <button className="ib" onClick={onNext} aria-label="Next"><Icon name="next" size={24} /></button>
+          <button className="ib" onClick={onQueue} aria-label="Queue" title="Queue">
+            <Icon name="queue" />{queueCount > 0 && <span className="qcount">{queueCount}</span>}
+          </button>
         </div>
         <div className="seekrow">
-          <span className="muted small">{fmt(t)}</span>
-          <input type="range" className="range" min="0" max={dur || 0} step="0.1" value={t} onChange={seek}
-            style={{ "--pct": `${dur ? (t / dur) * 100 : 0}%` }} aria-label="Seek" />
+          <span className="muted small">{fmt(shown)}</span>
+          <input type="range" className="range" min="0" max={dur || 0} step="0.1" value={shown} onChange={(e) => setDrag(+e.target.value)} onPointerUp={commit} onKeyUp={commit}
+            style={{ "--pct": `${pct}%` }} aria-label="Seek" />
           <span className="muted small">{fmt(dur)}</span>
         </div>
       </div>
