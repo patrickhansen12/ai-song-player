@@ -325,3 +325,13 @@ input:focus, textarea:focus { border-color: var(--fg); outline: none; }
   .player:not(.open) .minic svg { width: 22px; height: 22px; }
   .toast { bottom: 76px; }
 }
+
+/* the volume slider is also available in the full-screen player on phones */
+@media (max-width: 800px) {
+  .player.open .pvol { display: flex; width: 100%; justify-content: center; }
+  .player.open .pvol .range { flex: 1; width: auto; max-width: 560px; }
+}
+
+.player.novol .pvol { display: none !important; }
+
+.volpct { min-width: 30px; text-align: right; font-variant-numeric: tabular-nums; }

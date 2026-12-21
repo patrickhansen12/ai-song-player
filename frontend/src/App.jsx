@@ -399,7 +399,7 @@ function Library({ auth, onLogout }) {
       <Player song={nowSong} coverUrl={songCoverUrl(nowSong)} playing={playing} setPlaying={setPlaying}
         shuffle={shuffle} toggleShuffle={toggleShuffle} onNext={() => step(1)} onPrev={() => step(-1)}
         audioRef={audioRef} onTogglePlay={togglePlay} onSeek={seekTo} onLoaded={onLoaded}
-        onQueue={() => setModal({ type: "queue" })} queueCount={queueItems.length}
+        onQueue={() => setModal({ type: "queue" })} queueCount={queueItems.length} userKey={auth.userId}
         onAdd={(e) => nowSong && openAdd(nowSong, e.currentTarget)} />
 
       {menu && (

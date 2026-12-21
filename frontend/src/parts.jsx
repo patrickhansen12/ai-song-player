@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, audioUrl } from "./api.js";
 
 /* ---------- small helpers ---------- */
@@ -444,10 +444,32 @@ export function QueueModal({ nowSong, coverOf, items, onUp, onRemove, onClear, o
 }
 
 /* ---------- player bar ---------- */
-export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, audioRef: ref }) {
+export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, userKey, audioRef: ref }) {
   const [t, setT] = useState(0);
   const [dur, setDur] = useState(0);
-  const [vol, setVol] = useState(0.8);
+  // Volume is remembered for each user on this device. First time: half volume on a computer (phones use their own buttons).
+  const volKey = `friend-tunes-volume-${userKey}`;
+  const [vol, setVol] = useState(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(volKey));
+      if (Number.isFinite(saved)) return Math.min(1, Math.max(0, saved));
+    } catch { /* storage blocked */ }
+    return window.matchMedia?.("(pointer: coarse)").matches ? 1 : 0.5;
+  });
+  // Each new song is a new <audio> element, which starts at 100%. Set the saved volume the moment it is created,
+  // and again when it starts, so a song can never begin louder than the slider says.
+  const setAudio = useCallback((el) => {
+    ref.current = el;
+    if (el) el.volume = vol;
+  }, [vol, ref]);
+  // iPhones/iPads ignore in-page volume (use the side buttons there), so don't show a slider that does nothing
+  const volumeWorks = useMemo(() => {
+    try { const a = new Audio(); a.volume = 0.5; return a.volume === 0.5; } catch { return true; }
+  }, []);
+  const changeVolume = (v) => {
+    setVol(v);
+    try { localStorage.setItem(volKey, String(v)); } catch { /* storage blocked */ }
+  };
   const [drag, setDrag] = useState(null); // slider value while the thumb is being dragged
   const [open, setOpen] = useState(false); // phones: the full-screen player
 
@@ -470,11 +492,12 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   const pct = dur ? (shown / dur) * 100 : 0;
 
   return (
-    <footer className={"player" + (open ? " open" : "")}>
-      <audio ref={ref} key={song.id} src={audioUrl(song.id)}
+    <footer className={"player" + (open ? " open" : "") + (volumeWorks ? "" : " novol")}>
+      <audio ref={setAudio} key={song.id} src={audioUrl(song.id)}
         onTimeUpdate={(e) => setT(e.target.currentTime)}
-        onLoadedMetadata={(e) => { setDur(e.target.duration); onLoaded(); }}
-        onPlay={() => setPlaying(true)}
+        onLoadedMetadata={(e) => { e.target.volume = vol; setDur(e.target.duration); onLoaded(); }}
+        onPlay={(e) => { e.target.volume = vol; setPlaying(true); }}
+        onVolumeChange={(e) => { if (Math.abs(e.target.volume - vol) > 0.001) e.target.volume = vol; }}
         onPause={(e) => !e.target.ended && setPlaying(false)}
         onEnded={onNext} />
       <div className="minibar" style={{ width: `${pct}%` }} />
@@ -505,7 +528,8 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
       </div>
       <div className="pvol">
         <Icon name="volume" size={18} />
-        <input type="range" className="range" min="0" max="1" step="0.01" value={vol} onChange={(e) => setVol(+e.target.value)}
+        <span className="muted small volpct">{Math.round(vol * 100)}%</span>
+        <input type="range" className="range" min="0" max="1" step="0.01" value={vol} onChange={(e) => changeVolume(+e.target.value)}
           style={{ "--pct": `${vol * 100}%` }} aria-label="Volume" />
       </div>
     </footer>
