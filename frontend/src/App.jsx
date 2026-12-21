@@ -374,7 +374,7 @@ function Library({ auth, onLogout }) {
                 </button>
                 <div className="rt" onDoubleClick={() => startSong(s)}>
                   <Cover src={songCoverUrl(s)} title={s.title} size={44} />
-                  <div className="rtext"><div className="rtitle">{s.title}</div><div className="muted rsub">{s.addedBy}</div></div>
+                  <div className="rtext"><div className="rtitle" title={s.title}>{s.title}</div><div className="muted rsub">{s.addedBy}</div></div>
                 </div>
                 <div className="cdesc muted desc">{s.description}</div>
                 <div className="cby muted">{s.addedBy}</div>

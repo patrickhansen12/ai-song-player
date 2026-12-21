@@ -286,3 +286,42 @@ input:focus, textarea:focus { border-color: var(--fg); outline: none; }
 .checkbtn:hover { border-color: var(--fg); color: var(--fg); }
 .checkbtn.on { background: var(--accent); border-color: var(--accent); color: #000; }
 @media (max-width: 800px) { .picklist { max-height: 56vh; } }
+
+/* long titles: cut off with "…" instead of widening the window and forcing a sideways scroll */
+.mform { grid-template-columns: minmax(0, 1fr); }
+.modal { overflow-x: hidden; }
+.mhead { gap: 12px; }
+.mhead h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.x { flex: none; }
+.picklist, .pickrow, .qrow, .mi { min-width: 0; }
+.menu { overflow-x: hidden; }
+
+/* smaller player bar (desktop) */
+@media (min-width: 801px) {
+  .app { gap: 6px; padding: 6px; }
+  .player { padding: 2px 12px; gap: 12px; }
+  .player.idle { padding: 6px; }
+  .player .pnow { gap: 8px; }
+  .player .pnow .cover { width: 36px !important; height: 36px !important; font-size: 14px !important; }
+  .player .ptitle { font-size: 12.5px; line-height: 1.25; }
+  .player .pmeta .muted { font-size: 11px; line-height: 1.2; }
+  .player .ib, .player .bigplay { width: 28px; height: 28px; }
+  .player .ib svg, .player .bigplay svg { width: 18px; height: 18px; }
+  .player .pctl { gap: 6px; }
+  .player .seekrow { gap: 6px; }
+  .player .seekrow .small { font-size: 10px; }
+  .player .range { height: 3px; }
+  .player .pvol .range { width: 90px; }
+}
+/* smaller mini player (phones); the full-screen player keeps its big buttons */
+@media (max-width: 800px) {
+  .player:not(.open) { padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px)); }
+  .player.idle { padding: 8px; }
+  .player:not(.open) .pnow { gap: 8px; }
+  .player:not(.open) .pnow .cover { width: 34px !important; height: 34px !important; font-size: 14px !important; }
+  .player:not(.open) .ptitle { font-size: 13px; }
+  .player:not(.open) .pmeta .muted { font-size: 11px; }
+  .player:not(.open) .ib { width: 36px; height: 36px; }
+  .player:not(.open) .minic svg { width: 22px; height: 22px; }
+  .toast { bottom: 76px; }
+}

@@ -357,7 +357,7 @@ export function PickerModal({ playlist, songs, coverOf, nowId, playing, inRoom, 
                   <span className="pickicon"><Icon name={isNow && playing ? "pause" : "play"} size={20} /></span>
                 </button>
                 <div className="qt">
-                  <div className={"rtitle" + (isNow ? " nowt" : "")}>{s.title}</div>
+                  <div className={"rtitle" + (isNow ? " nowt" : "")} title={s.title}>{s.title}</div>
                   <div className="muted small desc1">{s.description || `Added by ${s.addedBy}`}</div>
                 </div>
                 <button type="button" className={"checkbtn" + (on ? " on" : "")} onClick={() => onToggle(s, on)} aria-pressed={on}
@@ -425,14 +425,14 @@ export function QueueModal({ nowSong, coverOf, items, onUp, onRemove, onClear, o
         {inRoom && <p className="muted small">This queue is shared with everyone in the room.</p>}
         <div className="qsec muted small">Now playing</div>
         {nowSong
-          ? <div className="qrow"><Cover src={coverOf(nowSong)} title={nowSong.title} size={44} /><div className="qt">{nowSong.title}</div></div>
+          ? <div className="qrow"><Cover src={coverOf(nowSong)} title={nowSong.title} size={44} /><div className="qt" title={nowSong.title}>{nowSong.title}</div></div>
           : <p className="muted">Nothing is playing.</p>}
         <div className="qsec muted small">Next in queue</div>
         {items.length === 0 && <p className="muted">The queue is empty. Use "Add to…" on a song to queue it. Queued songs play before the rest of the list.</p>}
         {items.map(({ song, index }) => (
           <div className="qrow" key={index + "-" + song.id}>
             <Cover src={coverOf(song)} title={song.title} size={44} />
-            <div className="qt">{song.title}</div>
+            <div className="qt" title={song.title}>{song.title}</div>
             <button className="ib" disabled={index === 0} onClick={() => onUp(index)} aria-label={`Move ${song.title} up`}><Icon name="up" size={18} /></button>
             <button className="ib" onClick={() => onRemove(index)} aria-label={`Remove ${song.title} from the queue`}><Icon name="close" size={18} /></button>
           </div>
@@ -482,7 +482,7 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
       <div className="pbig"><Cover src={coverUrl} title={song.title} size={280} round={8} /></div>
       <div className="pnow" onClick={() => setOpen(true)}>
         <Cover src={coverUrl} title={song.title} size={44} />
-        <div className="pmeta"><div className="ptitle">{song.title}</div><div className="muted">Added by {song.addedBy}</div></div>
+        <div className="pmeta"><div className="ptitle" title={song.title}>{song.title}</div><div className="muted">Added by {song.addedBy}</div></div>
         <button className="ib" onClick={(e) => { e.stopPropagation(); onAdd(e); }} aria-label="Add this song to the queue or a playlist" title="Add to…"><Icon name="plus" /></button>
       </div>
       <button className="ib minic" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={28} /></button>
