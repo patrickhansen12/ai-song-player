@@ -353,3 +353,36 @@ input:focus, textarea:focus { border-color: var(--fg); outline: none; }
   .player.open .ib { width: 40px; height: 40px; }
   .player.open .speedbtn { font-size: 12px; line-height: 24px; }
 }
+
+/* play counts */
+.cplays { text-align: right; font-variant-numeric: tabular-nums; }
+@media (min-width: 801px) { .row { grid-template-columns: 44px minmax(180px, 3fr) minmax(0, 3fr) 110px 60px 150px; } }
+@media (max-width: 800px) { .cplays { display: none; } }
+
+/* ratings and sorting */
+.mrate { display: none; }
+.rating { display: flex; align-items: center; gap: 6px; }
+.stars { display: inline-flex; }
+.star { display: grid; place-items: center; width: 18px; height: 24px; padding: 0; color: #555; }
+.star.on { color: #f5c518; }
+.star:hover { color: #ffd84d; }
+.avg { min-width: 40px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.avg small { font-size: 11px; opacity: .8; }
+.sortbox { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.sortsel { background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.35); border-radius: 999px; padding: 7px 12px; color: var(--fg); }
+.sortsel option { background: var(--elev); }
+@media (min-width: 801px) { .row { grid-template-columns: 44px minmax(180px, 3fr) minmax(0, 2fr) 100px 56px 150px 140px; } }
+@media (max-width: 800px) {
+  .crate { display: none; }
+  .mrate { display: block; }
+  .rating.compact .star { width: 30px; height: 30px; }
+  .sortbox { margin-left: 0; flex-basis: 100%; }
+  .sortsel { flex: 1; }
+}
+
+/* hearts and the "Liked songs" list */
+.heart { color: var(--muted); }
+.heart:hover { color: #ff7aa2; }
+.heart.on { color: #ff5c8a; }
+.ract { grid-template-columns: auto 36px 36px 36px; }
+@media (min-width: 801px) { .row { grid-template-columns: 44px minmax(180px, 3fr) minmax(0, 2fr) 100px 56px 150px 180px; } }

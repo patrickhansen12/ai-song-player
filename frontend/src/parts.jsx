@@ -20,12 +20,43 @@ const ICONS = {
   repeat: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z",
   repeatone: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z",
   mute: "M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
+  heart: "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z",
+  heartoutline: "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z",
+  star: "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z",
   down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z",
   edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
 };
 export const Icon = ({ name, size = 20 }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
+
+/* ---------- back button: closes the open window/menu instead of leaving the site ---------- */
+const overlays = []; // open windows, newest last
+let ignorePops = 0; // popstate events caused by our own history.back()
+let listening = false;
+function onPop() {
+  if (ignorePops > 0) { ignorePops--; return; }
+  const top = overlays.pop();
+  if (top) top.close();
+}
+export function openOverlay(close) {
+  if (!listening) { window.addEventListener("popstate", onPop); listening = true; }
+  const entry = { close };
+  overlays.push(entry);
+  history.pushState({ overlay: true }, "");
+  return () => { // runs when the window is closed from the screen (X, tap outside, ...)
+    const i = overlays.indexOf(entry);
+    if (i === -1) return; // it was closed with the back button, nothing to undo
+    overlays.splice(i, 1);
+    ignorePops++;
+    history.back();
+  };
+}
+export function useBackClose(open, close) {
+  const ref = useRef(close);
+  ref.current = close;
+  useEffect(() => (open ? openOverlay(() => ref.current()) : undefined), [open]);
+}
 
 export const hue = (str = "") => [...str].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 
@@ -36,8 +67,8 @@ export function Cover({ src, title, size = 48, icon = false, round = 4 }) {
   const h = hue(title);
   return (
     <div className="cover ph" aria-hidden="true"
-      style={{ ...box, background: `linear-gradient(135deg, hsl(${h} 55% 42%), hsl(${(h + 55) % 360} 60% 22%))`, fontSize: size * 0.4 }}>
-      {icon ? <Icon name="music" size={size * 0.45} /> : (title || "?").trim().charAt(0).toUpperCase()}
+      style={{ ...box, background: icon === "heart" ? "linear-gradient(135deg, #5b3cff, #ff5c8a)" : `linear-gradient(135deg, hsl(${h} 55% 42%), hsl(${(h + 55) % 360} 60% 22%))`, fontSize: size * 0.4 }}>
+      {icon ? <Icon name={icon === true ? "music" : icon} size={size * 0.45} /> : (title || "?").trim().charAt(0).toUpperCase()}
     </div>
   );
 }
@@ -69,6 +100,7 @@ const fmt = (t) => (isFinite(t) ? `${Math.floor(t / 60)}:${String(Math.floor(t %
 
 /* ---------- modal + image picker ---------- */
 function Modal({ title, onClose, children }) {
+  useBackClose(true, onClose);
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -338,6 +370,44 @@ export function RoomModal({ room, rooms = [], titleOf = () => null, onClose, onJ
   );
 }
 
+/* ---------- heart (favourite) ---------- */
+export function HeartButton({ liked, onToggle, title }) {
+  return (
+    <button type="button" className={"ib heart always" + (liked ? " on" : "")} onClick={onToggle} aria-pressed={liked}
+      aria-label={liked ? `Remove ${title} from Liked songs` : `Add ${title} to Liked songs`}
+      title={liked ? "Remove from Liked songs" : "Add to Liked songs"}>
+      <Icon name={liked ? "heart" : "heartoutline"} size={18} />
+    </button>
+  );
+}
+
+/* ---------- star rating ---------- */
+export function StarRating({ song, onRate, compact = false }) {
+  const [hover, setHover] = useState(0);
+  const mine = song.myRating || 0;
+  const shown = hover || mine;
+  const label = song.rating != null
+    ? `${song.rating.toFixed(1)} from ${song.ratingCount} rating${song.ratingCount === 1 ? "" : "s"}`
+    : "No ratings yet";
+  return (
+    <div className={"rating" + (compact ? " compact" : "")} onMouseLeave={() => setHover(0)}>
+      <span className="stars" role="group" aria-label={`Your rating of ${song.title}`}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button key={n} type="button" className={"star" + (n <= shown ? " on" : "")}
+            onMouseEnter={() => setHover(n)}
+            onClick={() => { setHover(0); onRate(song, n === mine ? 0 : n); }}
+            aria-pressed={n === mine}
+            aria-label={n === mine ? `Remove your ${n} star rating` : `Rate ${n} star${n === 1 ? "" : "s"}`}
+            title={n === mine ? "Click again to remove your rating" : `${n} star${n === 1 ? "" : "s"}`}>
+            <Icon name="star" size={compact ? 20 : 16} />
+          </button>
+        ))}
+      </span>
+      <span className="avg" title={label}>{song.rating != null ? song.rating.toFixed(1) : "–"}{song.ratingCount ? <small> ({song.ratingCount})</small> : null}</span>
+    </div>
+  );
+}
+
 /* ---------- pick songs for a playlist ---------- */
 export function PickerModal({ playlist, songs, coverOf, nowId, playing, inRoom, onPreview, onToggle, onUpload, onClose }) {
   const [q, setQ] = useState("");
@@ -383,6 +453,7 @@ export function PickerModal({ playlist, songs, coverOf, nowId, playing, inRoom, 
 
 /* ---------- quick add menu ---------- */
 export function AddMenu({ rect, song, playlists, onQueue, onToggle, onNew, onClose }) {
+  useBackClose(true, onClose);
   useEffect(() => {
     const k = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -459,7 +530,7 @@ export function QueueModal({ nowSong, coverOf, items, upNext, onUp, onRemove, on
 }
 
 /* ---------- player bar ---------- */
-export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, userKey, repeat, onRepeat, onEnded, inRoom, audioRef: ref }) {
+export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, userKey, repeat, onRepeat, onEnded, onListened, liked, onLike, inRoom, audioRef: ref }) {
   const [t, setT] = useState(0);
   const [dur, setDur] = useState(0);
   const [drag, setDrag] = useState(null); // slider value while the thumb is being dragged
@@ -468,6 +539,7 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   const [rate, setRate] = useState(1); // playback speed; only for listening on your own
   const switching = useRef(false); // true from a song change until the new song has loaded
   const lastPos = useRef(0);
+  const session = useRef({ last: 0, sec: 0, counted: false }); // how long this play of the song has been listened to
   // Volume is remembered for each user on this device. First time: half volume on a computer (phones use their own buttons).
   const volKey = `friend-tunes-volume-${userKey}`;
   const [vol, setVol] = useState(() => {
@@ -506,7 +578,12 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol, song?.id]);
   useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted, song?.id]);
   // One <audio> element is reused for every song (a new element per song is blocked by phones when the screen is off)
-  useLayoutEffect(() => { switching.current = true; }, [song?.id]);
+  useLayoutEffect(() => {
+    switching.current = true;
+    session.current = { last: 0, sec: 0, counted: false };
+  }, [song?.id]);
+  // on a phone the full-screen player is a window of its own, so the back button closes just that
+  useBackClose(open && typeof matchMedia === "function" && matchMedia("(max-width: 800px)").matches, () => setOpen(false));
   const effRate = inRoom ? 1 : rate; // everyone in a room must hear the same thing, so no speed there
   useEffect(() => {
     const a = ref.current;
@@ -522,6 +599,16 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   const commit = () => { if (drag !== null) { onSeek(drag); setT(drag); setDrag(null); } };
   const shown = drag ?? t;
   const shownVol = muted ? 0 : vol;
+  const track = (a) => { // counts one view once the song has really been listened to (30 s, or half of a short song)
+    const s = session.current;
+    const dt = a.currentTime - s.last;
+    if (dt > 0 && dt < 2 && !a.paused) s.sec += dt;
+    s.last = a.currentTime;
+    if (!s.counted && isFinite(a.duration) && s.sec >= Math.min(30, a.duration * 0.5)) {
+      s.counted = true;
+      onListened?.(song.id);
+    }
+  };
   const RATES = [1, 1.25, 1.5, 2, 3, 0.75];
   const cycleRate = () => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length]);
   const updatePosition = (a) => { // keeps the lock screen / car display scrubber right
@@ -535,18 +622,19 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   return (
     <footer className={"player" + (open ? " open" : "") + (volumeWorks ? "" : " novol")}>
       <audio ref={setAudio} src={audioUrl(song.id)}
-        onTimeUpdate={(e) => { setT(e.target.currentTime); updatePosition(e.target); }}
+        onTimeUpdate={(e) => { setT(e.target.currentTime); updatePosition(e.target); track(e.target); }}
         onLoadedMetadata={(e) => { switching.current = false; e.target.volume = vol; e.target.playbackRate = effRate; setDur(e.target.duration); onLoaded(); }}
         onPlay={(e) => { e.target.volume = vol; e.target.muted = muted; setPlaying(true); }}
         onVolumeChange={(e) => { if (Math.abs(e.target.volume - vol) > 0.001) e.target.volume = vol; }}
         onPause={(e) => !e.target.ended && !switching.current && setPlaying(false)}
-        onEnded={onEnded} />
+        onEnded={(e) => { session.current = { last: 0, sec: 0, counted: false }; onEnded(e); }} />
       <div className="minibar" style={{ width: `${pct}%` }} />
       <button className="ib pclose" onClick={() => setOpen(false)} aria-label="Close the full-screen player"><Icon name="down" size={28} /></button>
       <div className="pbig"><Cover src={coverUrl} title={song.title} size={280} round={8} /></div>
       <div className="pnow" onClick={() => setOpen(true)}>
         <Cover src={coverUrl} title={song.title} size={44} />
         <div className="pmeta"><div className="ptitle" title={song.title}>{song.title}</div><div className="muted">Added by {song.addedBy}</div></div>
+        <HeartButton liked={liked} title={song.title} onToggle={(e) => { e.stopPropagation(); onLike(); }} />
         <button className="ib" onClick={(e) => { e.stopPropagation(); onAdd(e); }} aria-label="Add this song to the queue or a playlist" title="Add to…"><Icon name="plus" /></button>
       </div>
       <button className="ib minic" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={28} /></button>

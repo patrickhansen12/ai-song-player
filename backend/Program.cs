@@ -89,6 +89,10 @@ using (var scope = app.Services.CreateScope())
     try { startupDb.GetService<IRelationalDatabaseCreator>().CreateTables(); }
     catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.DuplicateTable) { }
     // Upgrade older databases: playlists were all shared before personal playlists existed
+    startupDb.Database.ExecuteSqlRaw("ALTER TABLE friendtunes.\"Songs\" ADD COLUMN IF NOT EXISTS \"Plays\" integer NOT NULL DEFAULT 0");
+    // Older databases don't have the ratings table yet (CreateTables only works on an empty schema)
+    startupDb.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS friendtunes.\"Ratings\" (\"SongId\" integer NOT NULL, \"UserId\" integer NOT NULL, \"Stars\" integer NOT NULL, CONSTRAINT \"PK_Ratings\" PRIMARY KEY (\"SongId\", \"UserId\"), CONSTRAINT \"FK_Ratings_Songs_SongId\" FOREIGN KEY (\"SongId\") REFERENCES friendtunes.\"Songs\" (\"Id\") ON DELETE CASCADE)");
+    startupDb.Database.ExecuteSqlRaw("CREATE TABLE IF NOT EXISTS friendtunes.\"Favorites\" (\"SongId\" integer NOT NULL, \"UserId\" integer NOT NULL, CONSTRAINT \"PK_Favorites\" PRIMARY KEY (\"SongId\", \"UserId\"), CONSTRAINT \"FK_Favorites_Songs_SongId\" FOREIGN KEY (\"SongId\") REFERENCES friendtunes.\"Songs\" (\"Id\") ON DELETE CASCADE)");
     startupDb.Database.ExecuteSqlRaw("ALTER TABLE friendtunes.\"Playlists\" ADD COLUMN IF NOT EXISTS \"IsShared\" boolean NOT NULL DEFAULT TRUE");
     try { await scope.ServiceProvider.GetRequiredService<StorageService>().EnsureBucket(); }
     catch (Exception e) { app.Logger.LogWarning("Could not check the storage bucket: {Message}", e.Message); }
@@ -173,8 +177,9 @@ app.MapPost("/api/auth/login", async (LoginDto dto, AppDb db) =>
 var api = app.MapGroup("/api").RequireAuthorization();
 
 // ---------- Songs ----------
-api.MapGet("/songs", async (string? q, AppDb db) =>
+api.MapGet("/songs", async (string? q, AppDb db, ClaimsPrincipal me) =>
 {
+    var uid = UserId(me);
     var query = db.Songs.AsQueryable();
     if (!string.IsNullOrWhiteSpace(q))
     {
@@ -182,9 +187,22 @@ api.MapGet("/songs", async (string? q, AppDb db) =>
         query = query.Where(s => s.Title.ToLower().Contains(t)
             || s.Description.ToLower().Contains(t));
     }
-    return await query.OrderByDescending(s => s.Id)
-        .Select(s => new SongDto(s.Id, s.Title, s.Description, s.UploadedBy!.Username, s.UploadedById, s.Cover))
+    var songs = await query.OrderByDescending(s => s.Id)
+        .Select(s => new { s.Id, s.Title, s.Description, AddedBy = s.UploadedBy!.Username, s.UploadedById, s.Cover, s.Plays })
         .ToListAsync();
+    // average and number of ratings per song, plus what this person gave (two small queries)
+    var stats = await db.Ratings.GroupBy(r => r.SongId)
+        .Select(g => new { SongId = g.Key, Avg = g.Average(x => (double)x.Stars), Count = g.Count() })
+        .ToDictionaryAsync(x => x.SongId);
+    var mine = await db.Ratings.Where(r => r.UserId == uid).ToDictionaryAsync(r => r.SongId, r => r.Stars);
+    var liked = (await db.Favorites.Where(f => f.UserId == uid).Select(f => f.SongId).ToListAsync()).ToHashSet();
+    return songs.Select(s =>
+    {
+        stats.TryGetValue(s.Id, out var st);
+        mine.TryGetValue(s.Id, out var my);
+        return new SongDto(s.Id, s.Title, s.Description, s.AddedBy, s.UploadedById, s.Cover, s.Plays,
+            st is null ? (double?)null : Math.Round(st.Avg, 2), st?.Count ?? 0, my == 0 ? (int?)null : my, liked.Contains(s.Id));
+    }).ToList();
 });
 
 api.MapPost("/songs", async (HttpRequest req, AppDb db, ClaimsPrincipal me, StorageService st) =>
@@ -244,6 +262,72 @@ api.MapPut("/songs/{id:int}", async (int id, HttpRequest req, AppDb db, ClaimsPr
     await db.SaveChangesAsync();
     if (s.Cover != oldCover) await DeleteObject(oldCover, st);
     return Results.Ok(new { s.Id });
+});
+
+// Favorites (the heart): private to each person, and they make up the "Liked songs" list in the app
+api.MapPut("/songs/{id:int}/favorite", async (int id, AppDb db, ClaimsPrincipal me) =>
+{
+    if (!await db.Songs.AnyAsync(s => s.Id == id)) return Results.NotFound();
+    var uid = UserId(me);
+    if (!await db.Favorites.AnyAsync(f => f.SongId == id && f.UserId == uid))
+    {
+        db.Favorites.Add(new Favorite { SongId = id, UserId = uid });
+        try { await db.SaveChangesAsync(); } catch (DbUpdateException) { /* double tap: it is already there */ }
+    }
+    return Results.NoContent();
+});
+api.MapDelete("/songs/{id:int}/favorite", async (int id, AppDb db, ClaimsPrincipal me) =>
+{
+    var fav = await db.Favorites.FindAsync(id, UserId(me));
+    if (fav is not null)
+    {
+        db.Favorites.Remove(fav);
+        await db.SaveChangesAsync();
+    }
+    return Results.NoContent();
+});
+
+// Ratings: one per person per song, 1 to 5 stars. Rating again changes it, and the same star again removes it.
+async Task<RatingResult> RatingSummary(AppDb db, int songId, int uid)
+{
+    var all = await db.Ratings.Where(r => r.SongId == songId).Select(r => r.Stars).ToListAsync();
+    var my = await db.Ratings.Where(r => r.SongId == songId && r.UserId == uid).Select(r => (int?)r.Stars).FirstOrDefaultAsync();
+    return new RatingResult(all.Count == 0 ? (double?)null : Math.Round(all.Average(), 2), all.Count, my);
+}
+api.MapPut("/songs/{id:int}/rating", async (int id, RatingDto dto, AppDb db, ClaimsPrincipal me) =>
+{
+    if (dto.Stars < 1 || dto.Stars > 5) return Err("Pick between 1 and 5 stars.");
+    if (!await db.Songs.AnyAsync(s => s.Id == id)) return Results.NotFound();
+    var uid = UserId(me);
+    var existing = await db.Ratings.FindAsync(id, uid);
+    if (existing is null) db.Ratings.Add(new Rating { SongId = id, UserId = uid, Stars = dto.Stars });
+    else existing.Stars = dto.Stars;
+    await db.SaveChangesAsync();
+    return Results.Ok(await RatingSummary(db, id, uid));
+});
+api.MapDelete("/songs/{id:int}/rating", async (int id, AppDb db, ClaimsPrincipal me) =>
+{
+    var uid = UserId(me);
+    var existing = await db.Ratings.FindAsync(id, uid);
+    if (existing is not null)
+    {
+        db.Ratings.Remove(existing);
+        await db.SaveChangesAsync();
+    }
+    return Results.Ok(await RatingSummary(db, id, uid));
+});
+
+// One tiny UPDATE per listen (the page reports a listen after ~30 seconds), and the same person can't
+// add to the same song more than once every 20 seconds, so the database barely notices it.
+var lastPlay = new ConcurrentDictionary<(int, int), DateTime>();
+api.MapPost("/songs/{id:int}/play", async (int id, AppDb db, ClaimsPrincipal me) =>
+{
+    var key = (UserId(me), id);
+    var now = DateTime.UtcNow;
+    if (lastPlay.TryGetValue(key, out var last) && (now - last).TotalSeconds < 20) return Results.NoContent();
+    lastPlay[key] = now;
+    var changed = await db.Songs.Where(s => s.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Plays, x => x.Plays + 1));
+    return changed == 0 ? Results.NotFound() : Results.NoContent();
 });
 
 api.MapGet("/songs/{id:int}/audio", async (int id, AppDb db, StorageService st, HttpContext ctx) =>
@@ -374,6 +458,7 @@ public class Song
     public string FileName { get; set; } = "";
     public string ContentType { get; set; } = "audio/mpeg";
     public string? Cover { get; set; }
+    public int Plays { get; set; } // how many times the song has been listened to
     public int UploadedById { get; set; }
     public User? UploadedBy { get; set; }
 }
@@ -386,6 +471,19 @@ public class Playlist
     public int OwnerId { get; set; }
     public bool IsShared { get; set; } = true; // shared = every friend sees and edits it; otherwise only its creator
     public List<PlaylistSong> Songs { get; set; } = new();
+}
+
+public class Rating
+{
+    public int SongId { get; set; }
+    public int UserId { get; set; }
+    public int Stars { get; set; } // 1 to 5, one per person per song
+}
+
+public class Favorite
+{
+    public int SongId { get; set; }
+    public int UserId { get; set; } // a private heart: only its owner ever sees it
 }
 
 public class PlaylistSong
@@ -401,12 +499,18 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<Song> Songs => Set<Song>();
     public DbSet<Playlist> Playlists => Set<Playlist>();
     public DbSet<PlaylistSong> PlaylistSongs => Set<PlaylistSong>();
+    public DbSet<Rating> Ratings => Set<Rating>();
+    public DbSet<Favorite> Favorites => Set<Favorite>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
         // Own schema: Supabase exposes the 'public' schema through its public Data API, this one stays private
         b.HasDefaultSchema("friendtunes");
         b.Entity<User>().HasIndex(u => u.Username).IsUnique();
+        b.Entity<Favorite>().HasKey(x => new { x.SongId, x.UserId });
+        b.Entity<Favorite>().HasOne<Song>().WithMany().HasForeignKey(x => x.SongId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<Rating>().HasKey(x => new { x.SongId, x.UserId });
+        b.Entity<Rating>().HasOne<Song>().WithMany().HasForeignKey(x => x.SongId).OnDelete(DeleteBehavior.Cascade);
         b.Entity<PlaylistSong>().HasKey(x => new { x.PlaylistId, x.SongId });
         b.Entity<Playlist>().HasMany(p => p.Songs).WithOne().HasForeignKey(x => x.PlaylistId).OnDelete(DeleteBehavior.Cascade);
         b.Entity<PlaylistSong>().HasOne<Song>().WithMany().HasForeignKey(x => x.SongId).OnDelete(DeleteBehavior.Cascade);
@@ -416,7 +520,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
 public record RegisterDto(string? Username, string? Password, string? InviteCode);
 public record LoginDto(string? Username, string? Password);
 public record AuthResult(string Token, int UserId, string Username);
-public record SongDto(int Id, string Title, string Description, string AddedBy, int AddedById, string? Cover);
+public record SongDto(int Id, string Title, string Description, string AddedBy, int AddedById, string? Cover, int Plays, double? Rating, int RatingCount, int? MyRating, bool Liked);
 public record PlaylistDto(int Id, string Name, List<int> SongIds, string? Cover, int OwnerId, bool IsShared);
 
 /// <summary>Talks to Supabase Storage with the secret key. The key stays on the server only.</summary>
@@ -604,3 +708,6 @@ public record RoomInfo(string Code, string[] Members, int? SongId, bool Playing)
 public record QueueCommand(string Op, int? SongId, int Index);
 public record RoomSnapshot(string Code, int? SongId, bool Playing, double Position, string[] Members, string? By, QueueItem[] Queue);
 public record QueueItem(int SongId, string By);
+
+public record RatingDto(int Stars);
+public record RatingResult(double? Rating, int RatingCount, int? MyRating);
