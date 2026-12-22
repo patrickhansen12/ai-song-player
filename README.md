@@ -47,6 +47,12 @@ Everyone in a room hears the same song at the same position, and anyone can play
 It uses a live connection (SignalR/WebSockets), which Render supports. Rooms live in the server's memory,
 so they reset when the server restarts or goes to sleep.
 
+## Ratings, plays and sorting
+Every friend can give each song 1 to 5 stars (click the same star again to take it back). The number next to the stars is the average, with the number of ratings in brackets. The **Sort** menu orders the list by newest, oldest, highest rated, most played, title or who added it. A play counts after 30 seconds of listening (or half of a short song), and the same person can add at most one play per song every 20 seconds.
+
+## Hearts and Liked songs
+The heart next to a song (and in the player) saves it to your own **Liked songs** list, which sits at the top of *My playlists*. Hearts are private: nobody else sees what you liked, and they do not change the ratings.
+
 ## Notes
 - Only upload music you have the right to share with your group.
 - Every friend can edit any song (title, description, cover) and any shared playlist. Only the person who uploaded a song can delete it, and only the creator can delete a playlist or turn a shared playlist into a personal one.
