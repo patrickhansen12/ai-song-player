@@ -462,6 +462,12 @@ export function QueueModal({ nowSong, coverOf, items, upNext, onUp, onRemove, on
 export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, userKey, repeat, onRepeat, onEnded, inRoom, audioRef: ref }) {
   const [t, setT] = useState(0);
   const [dur, setDur] = useState(0);
+  const [drag, setDrag] = useState(null); // slider value while the thumb is being dragged
+  const [open, setOpen] = useState(false); // phones: the full-screen player
+  const [muted, setMuted] = useState(false);
+  const [rate, setRate] = useState(1); // playback speed; only for listening on your own
+  const switching = useRef(false); // true from a song change until the new song has loaded
+  const lastPos = useRef(0);
   // Volume is remembered for each user on this device. First time: half volume on a computer (phones use their own buttons).
   const volKey = `friend-tunes-volume-${userKey}`;
   const [vol, setVol] = useState(() => {
@@ -490,12 +496,6 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
     setVol(v);
     try { localStorage.setItem(volKey, String(v)); } catch { /* storage blocked */ }
   };
-  const [drag, setDrag] = useState(null); // slider value while the thumb is being dragged
-  const [open, setOpen] = useState(false); // phones: the full-screen player
-  const [muted, setMuted] = useState(false);
-  const [rate, setRate] = useState(1); // playback speed; only for listening on your own
-  const switching = useRef(false); // true from a song change until the new song has loaded
-  const lastPos = useRef(0);
 
   useEffect(() => {
     const a = ref.current;
