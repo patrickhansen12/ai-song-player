@@ -483,7 +483,7 @@ public class Room
     private bool _playing;
     private double _position;
     private DateTime _updated = DateTime.UtcNow;
-    private readonly List<int> _queue = new();
+    private readonly List<QueueItem> _queue = new();
 
     private double Current() => _playing ? _position + (DateTime.UtcNow - _updated).TotalSeconds : _position;
 
@@ -509,19 +509,19 @@ public class Room
             _position = Math.Max(0, c.Position);
             _updated = DateTime.UtcNow;
             // the song that was at the front of the shared queue has now started, so take it off
-            if (c.PopQueue && _queue.Count > 0 && _queue[0] == c.SongId) _queue.RemoveAt(0);
+            if (c.PopQueue && _queue.Count > 0 && _queue[0].SongId == c.SongId) _queue.RemoveAt(0);
             return new RoomSnapshot(code, _songId, _playing, _position, members, by, _queue.ToArray());
         }
     }
 
-    public int[] EditQueue(QueueCommand c)
+    public QueueItem[] EditQueue(QueueCommand c, string by)
     {
         lock (_lock)
         {
             switch (c.Op)
             {
-                case "add" when c.SongId is int a && _queue.Count < 200: _queue.Add(a); break;
-                case "next" when c.SongId is int n && _queue.Count < 200: _queue.Insert(0, n); break;
+                case "add" when c.SongId is int a && _queue.Count < 200: _queue.Add(new QueueItem(a, by)); break;
+                case "next" when c.SongId is int n && _queue.Count < 200: _queue.Insert(0, new QueueItem(n, by)); break;
                 case "remove" when c.Index >= 0 && c.Index < _queue.Count: _queue.RemoveAt(c.Index); break;
                 case "up" when c.Index > 0 && c.Index < _queue.Count:
                     (_queue[c.Index - 1], _queue[c.Index]) = (_queue[c.Index], _queue[c.Index - 1]);
@@ -582,7 +582,7 @@ public class RoomHub : Hub
     public async Task QueueEdit(QueueCommand command)
     {
         if (!Members.TryGetValue(Context.ConnectionId, out var m) || !Rooms.TryGetValue(m.Room, out var room)) return;
-        await Clients.Group(m.Room).SendAsync("Queue", room.EditQueue(command)); // queue only: playback is left alone
+        await Clients.Group(m.Room).SendAsync("Queue", room.EditQueue(command, m.User)); // queue only: playback is left alone
     }
 
     // Tell the others in the room that songs or playlists changed, so they reload them
@@ -602,4 +602,5 @@ public class RoomHub : Hub
 public record RoomCommand(int? SongId, bool Playing, double Position, int? ExpectedSongId, bool PopQueue = false);
 public record RoomInfo(string Code, string[] Members, int? SongId, bool Playing);
 public record QueueCommand(string Op, int? SongId, int Index);
-public record RoomSnapshot(string Code, int? SongId, bool Playing, double Position, string[] Members, string? By, int[] Queue);
+public record RoomSnapshot(string Code, int? SongId, bool Playing, double Position, string[] Members, string? By, QueueItem[] Queue);
+public record QueueItem(int SongId, string By);

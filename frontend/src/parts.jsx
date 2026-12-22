@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, audioUrl } from "./api.js";
 
 /* ---------- small helpers ---------- */
@@ -17,6 +17,9 @@ const ICONS = {
   close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
   lock: "M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 0 1 6 0v2H9V6z",
   headphones: "M12 1a9 9 0 0 0-9 9v7a3 3 0 0 0 3 3h3v-8H5v-2a7 7 0 0 1 14 0v2h-4v8h3a3 3 0 0 0 3-3v-7a9 9 0 0 0-9-9z",
+  repeat: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z",
+  repeatone: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z",
+  mute: "M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
   down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z",
   edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
 };
@@ -418,33 +421,45 @@ export function AddMenu({ rect, song, playlists, onQueue, onToggle, onNew, onClo
 }
 
 /* ---------- queue ---------- */
-export function QueueModal({ nowSong, coverOf, items, onUp, onRemove, onClear, onClose, inRoom }) {
+export function QueueModal({ nowSong, coverOf, items, upNext, onUp, onRemove, onClear, onClose, inRoom }) {
+  const row = (song, sub) => (
+    <>
+      <Cover src={coverOf(song)} title={song.title} size={44} />
+      <div className="qt">
+        <div title={song.title}>{song.title}</div>
+        {sub && <div className="muted small">{sub}</div>}
+      </div>
+    </>
+  );
   return (
     <Modal title="Queue" onClose={onClose}>
       <div className="mform">
-        {inRoom && <p className="muted small">This queue is shared with everyone in the room.</p>}
+        {inRoom && <p className="muted small">The queue is shared with everyone in the room.</p>}
         <div className="qsec muted small">Now playing</div>
-        {nowSong
-          ? <div className="qrow"><Cover src={coverOf(nowSong)} title={nowSong.title} size={44} /><div className="qt" title={nowSong.title}>{nowSong.title}</div></div>
-          : <p className="muted">Nothing is playing.</p>}
+        {nowSong ? <div className="qrow">{row(nowSong, `Added by ${nowSong.addedBy}`)}</div> : <p className="muted">Nothing is playing.</p>}
+
         <div className="qsec muted small">Next in queue</div>
-        {items.length === 0 && <p className="muted">The queue is empty. Use "Add to…" on a song to queue it. Queued songs play before the rest of the list.</p>}
-        {items.map(({ song, index }) => (
+        {items.length === 0 && <p className="muted">Nothing has been queued. Use the + on a song to queue it.</p>}
+        {items.map(({ song, by, index }) => (
           <div className="qrow" key={index + "-" + song.id}>
-            <Cover src={coverOf(song)} title={song.title} size={44} />
-            <div className="qt" title={song.title}>{song.title}</div>
+            {row(song, `Queued by ${by || "someone"}`)}
             <button className="ib" disabled={index === 0} onClick={() => onUp(index)} aria-label={`Move ${song.title} up`}><Icon name="up" size={18} /></button>
             <button className="ib" onClick={() => onRemove(index)} aria-label={`Remove ${song.title} from the queue`}><Icon name="close" size={18} /></button>
           </div>
         ))}
         {items.length > 0 && <div className="mfoot"><span /><button className="link" onClick={onClear}>Clear queue</button></div>}
+
+        <div className="qsec muted small">Next from the list</div>
+        {upNext?.song
+          ? <div className="qrow">{row(upNext.song, upNext.note)}</div>
+          : <p className="muted">{upNext?.note || "Start a song to see what comes next."}</p>}
       </div>
     </Modal>
   );
 }
 
 /* ---------- player bar ---------- */
-export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, userKey, audioRef: ref }) {
+export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShuffle, onNext, onPrev, onTogglePlay, onSeek, onLoaded, onQueue, queueCount, onAdd, userKey, repeat, onRepeat, onEnded, inRoom, audioRef: ref }) {
   const [t, setT] = useState(0);
   const [dur, setDur] = useState(0);
   // Volume is remembered for each user on this device. First time: half volume on a computer (phones use their own buttons).
@@ -460,18 +475,27 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   // and again when it starts, so a song can never begin louder than the slider says.
   const setAudio = useCallback((el) => {
     ref.current = el;
-    if (el) el.volume = vol;
-  }, [vol, ref]);
+    if (el) { el.volume = vol; el.muted = muted; }
+  }, [vol, muted, ref]);
   // iPhones/iPads ignore in-page volume (use the side buttons there), so don't show a slider that does nothing
   const volumeWorks = useMemo(() => {
     try { const a = new Audio(); a.volume = 0.5; return a.volume === 0.5; } catch { return true; }
   }, []);
+  const toggleMute = () => { // click the speaker icon
+    if (muted || vol === 0) { setMuted(false); if (vol === 0) changeVolume(0.5); }
+    else setMuted(true);
+  };
   const changeVolume = (v) => {
+    setMuted(false);
     setVol(v);
     try { localStorage.setItem(volKey, String(v)); } catch { /* storage blocked */ }
   };
   const [drag, setDrag] = useState(null); // slider value while the thumb is being dragged
   const [open, setOpen] = useState(false); // phones: the full-screen player
+  const [muted, setMuted] = useState(false);
+  const [rate, setRate] = useState(1); // playback speed; only for listening on your own
+  const switching = useRef(false); // true from a song change until the new song has loaded
+  const lastPos = useRef(0);
 
   useEffect(() => {
     const a = ref.current;
@@ -480,6 +504,14 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
     if (playing) a.play().catch((e) => { if (e?.name !== "AbortError") setPlaying(false); }); else a.pause();
   }, [playing, song?.id]);
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol, song?.id]);
+  useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted, song?.id]);
+  // One <audio> element is reused for every song (a new element per song is blocked by phones when the screen is off)
+  useLayoutEffect(() => { switching.current = true; }, [song?.id]);
+  const effRate = inRoom ? 1 : rate; // everyone in a room must hear the same thing, so no speed there
+  useEffect(() => {
+    const a = ref.current;
+    if (a) { a.defaultPlaybackRate = effRate; a.playbackRate = effRate; }
+  }, [effRate, song?.id]);
   useEffect(() => { setT(0); setDur(0); }, [song?.id]);
   useEffect(() => { if (!song) setOpen(false); }, [song]);
 
@@ -489,17 +521,26 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
   const prev = () => (ref.current.currentTime > 3 ? onSeek(0) : onPrev());
   const commit = () => { if (drag !== null) { onSeek(drag); setT(drag); setDrag(null); } };
   const shown = drag ?? t;
+  const shownVol = muted ? 0 : vol;
+  const RATES = [1, 1.25, 1.5, 2, 3, 0.75];
+  const cycleRate = () => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length]);
+  const updatePosition = (a) => { // keeps the lock screen / car display scrubber right
+    const now = Date.now();
+    if (now - lastPos.current < 1000 || !("mediaSession" in navigator) || !isFinite(a.duration)) return;
+    lastPos.current = now;
+    try { navigator.mediaSession.setPositionState({ duration: a.duration, playbackRate: a.playbackRate || 1, position: Math.min(a.currentTime, a.duration) }); } catch { /* not supported */ }
+  };
   const pct = dur ? (shown / dur) * 100 : 0;
 
   return (
     <footer className={"player" + (open ? " open" : "") + (volumeWorks ? "" : " novol")}>
-      <audio ref={setAudio} key={song.id} src={audioUrl(song.id)}
-        onTimeUpdate={(e) => setT(e.target.currentTime)}
-        onLoadedMetadata={(e) => { e.target.volume = vol; setDur(e.target.duration); onLoaded(); }}
-        onPlay={(e) => { e.target.volume = vol; setPlaying(true); }}
+      <audio ref={setAudio} src={audioUrl(song.id)}
+        onTimeUpdate={(e) => { setT(e.target.currentTime); updatePosition(e.target); }}
+        onLoadedMetadata={(e) => { switching.current = false; e.target.volume = vol; e.target.playbackRate = effRate; setDur(e.target.duration); onLoaded(); }}
+        onPlay={(e) => { e.target.volume = vol; e.target.muted = muted; setPlaying(true); }}
         onVolumeChange={(e) => { if (Math.abs(e.target.volume - vol) > 0.001) e.target.volume = vol; }}
-        onPause={(e) => !e.target.ended && setPlaying(false)}
-        onEnded={onNext} />
+        onPause={(e) => !e.target.ended && !switching.current && setPlaying(false)}
+        onEnded={onEnded} />
       <div className="minibar" style={{ width: `${pct}%` }} />
       <button className="ib pclose" onClick={() => setOpen(false)} aria-label="Close the full-screen player"><Icon name="down" size={28} /></button>
       <div className="pbig"><Cover src={coverUrl} title={song.title} size={280} round={8} /></div>
@@ -515,6 +556,11 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
           <button className="ib" onClick={prev} aria-label="Previous"><Icon name="prev" size={24} /></button>
           <button className="bigplay" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={22} /></button>
           <button className="ib" onClick={onNext} aria-label="Next"><Icon name="next" size={24} /></button>
+          <button className={"ib" + (repeat !== "off" ? " on" : "")} onClick={onRepeat} aria-pressed={repeat !== "off"}
+            aria-label={`Repeat: ${repeat === "all" ? "all songs" : repeat === "one" ? "this song" : "off"}`}
+            title={`Repeat: ${repeat === "all" ? "all songs" : repeat === "one" ? "this song" : "off"}`}>
+            <Icon name={repeat === "one" ? "repeatone" : "repeat"} />
+          </button>
           <button className="ib" onClick={onQueue} aria-label="Queue" title="Queue">
             <Icon name="queue" />{queueCount > 0 && <span className="qcount">{queueCount}</span>}
           </button>
@@ -524,13 +570,18 @@ export function Player({ song, coverUrl, playing, setPlaying, shuffle, toggleShu
           <input type="range" className="range" min="0" max={dur || 0} step="0.1" value={shown} onChange={(e) => setDrag(+e.target.value)} onPointerUp={commit} onKeyUp={commit}
             style={{ "--pct": `${pct}%` }} aria-label="Seek" />
           <span className="muted small">{fmt(dur)}</span>
+          <button type="button" className={"speedbtn" + (effRate !== 1 ? " on" : "")} onClick={cycleRate} disabled={inRoom}
+            title={inRoom ? "Speed isn't available in Listen together" : "Playback speed"}
+            aria-label={inRoom ? "Speed isn't available in Listen together" : `Playback speed ${effRate}x, press to change`}>{effRate}x</button>
         </div>
       </div>
       <div className="pvol">
-        <Icon name="volume" size={18} />
-        <span className="muted small volpct">{Math.round(vol * 100)}%</span>
-        <input type="range" className="range" min="0" max="1" step="0.01" value={vol} onChange={(e) => changeVolume(+e.target.value)}
-          style={{ "--pct": `${vol * 100}%` }} aria-label="Volume" />
+        <button className="ib" onClick={toggleMute} aria-pressed={muted} aria-label={muted || vol === 0 ? "Unmute" : "Mute"} title={muted || vol === 0 ? "Unmute" : "Mute"}>
+          <Icon name={muted || vol === 0 ? "mute" : "volume"} size={18} />
+        </button>
+        <span className="muted small volpct">{Math.round(shownVol * 100)}%</span>
+        <input type="range" className="range" min="0" max="1" step="0.01" value={shownVol} onChange={(e) => changeVolume(+e.target.value)}
+          style={{ "--pct": `${shownVol * 100}%` }} aria-label="Volume" />
       </div>
     </footer>
   );

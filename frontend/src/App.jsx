@@ -10,11 +10,11 @@ export default function App() {
   return <Library auth={auth} onLogout={() => { setAuth(null); setAuthState(null); }} />;
 }
 
-// The queue is a list of song ids. The server uses the same operations for room queues.
-function editQueue(q, op, songId, index) {
+// The queue is a list of {songId, by} (who queued it). The server uses the same operations for room queues.
+function editQueue(q, op, songId, index, by) {
   switch (op) {
-    case "add": return [...q, songId];
-    case "next": return [songId, ...q];
+    case "add": return [...q, { songId, by }];
+    case "next": return [{ songId, by }, ...q];
     case "remove": return q.filter((_, i) => i !== index);
     case "up": {
       if (index <= 0 || index >= q.length) return q;
@@ -38,6 +38,7 @@ function Library({ auth, onLogout }) {
   const [nowId, setNowId] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState("all"); // "all" = loop the list, "one" = loop the song, "off" = stop at the end
   const [queue, setQueue] = useState([]); // song ids, shared when you are in a room
   const [ctx, setCtx] = useState(null); // ids of the list the current song was started from
   const [modal, setModal] = useState(null);
@@ -55,6 +56,8 @@ function Library({ auth, onLogout }) {
   nowIdRef.current = nowId;
   const byIdRef = useRef({});
   const shuffleBag = useRef(new Set()); // songs already played in this shuffle round
+  const shuffleNextRef = useRef({ from: null, id: null, newRound: false }); // the next shuffle pick, once chosen
+  const lastCtxRef = useRef(null); // the last song played from the current list
 
   const fail = useCallback((e) => setError(e.message), []);
   const loadSongs = useCallback(() => api.songs("").then(setAllSongs).catch(fail), [fail]);
@@ -86,9 +89,14 @@ function Library({ auth, onLogout }) {
   byIdRef.current = byId;
   const nowSong = byId[nowId];
   const nowInView = view.some((s) => s.id === nowId);
-  const queueItems = queue.map((id, index) => ({ song: byId[id], index })).filter((x) => x.song);
+  const queueItems = queue.map((q, index) => ({ song: byId[q.songId], by: q.by, index })).filter((x) => x.song);
+  const upNext = modal?.type === "queue" ? peekNext() : null;
 
-  useEffect(() => { if (nowId != null) shuffleBag.current.add(nowId); }, [nowId]);
+  useEffect(() => {
+    if (nowId == null) return;
+    shuffleBag.current.add(nowId);
+    if (ctxSongs.some((s) => s.id === nowId)) lastCtxRef.current = nowId;
+  }, [nowId]);
 
   /* ---- sharing changes with the room ---- */
   const notifyLibrary = () => connRef.current?.invoke("LibraryChanged").catch(() => {});
@@ -159,46 +167,132 @@ function Library({ auth, onLogout }) {
       pendingSeek.current = null;
     }
   }
-  function step(dir) {
-    const queued = dir === 1 ? queue.find((id) => byId[id]) : undefined; // queued songs go first
-    if (queued !== undefined) {
-      if (room) return sendRoom(queued, true, 0, true);
+  const clearRepeatOne = () => setRepeat((r) => (r === "one" ? "all" : r)); // next, previous or another song ends "repeat one"
+
+  // Next/previous are counted from the last song of the list you started from. Queued songs don't move that
+  // position, so when the queue is empty the music carries on where the list was.
+  function neighbour(list, dir) {
+    const anchor = list.some((s) => s.id === nowId) ? nowId : lastCtxRef.current;
+    const idx = list.findIndex((s) => s.id === anchor);
+    const from = idx < 0 ? (dir === 1 ? -1 : 0) : idx;
+    return { song: list[(from + dir + list.length) % list.length], atEnd: idx === list.length - 1 };
+  }
+  // The next shuffle pick is decided once and kept, so the queue window shows the song that really plays next
+  function shufflePick(list) {
+    const c = shuffleNextRef.current;
+    if (c.from === nowId && c.id != null) {
+      const kept = list.find((s) => s.id === c.id);
+      if (kept) return kept;
+    }
+    const bag = shuffleBag.current;
+    let pool = list.filter((s) => !bag.has(s.id));
+    const newRound = !pool.length;
+    if (newRound) pool = list.length > 1 ? list.filter((s) => s.id !== nowId) : list;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    shuffleNextRef.current = { from: nowId, id: pick?.id ?? null, newRound };
+    return pick;
+  }
+  function peekNext() { // what plays after the queue, for the queue window
+    if (!nowSong) return null;
+    if (repeat === "one") return { song: nowSong, note: "Repeating this song" };
+    const list = ctxSongs;
+    if (!list.length) return null;
+    if (shuffle) {
+      const pick = shufflePick(list);
+      if (shuffleNextRef.current.newRound && repeat === "off") return { song: null, note: "That was the whole shuffle round" };
+      return pick ? { song: pick, note: "Picked by shuffle" } : null;
+    }
+    const n = neighbour(list, 1);
+    if (repeat === "off" && n.atEnd) return { song: null, note: "That is the end of the list" };
+    return { song: n.song, note: "Next in the list" };
+  }
+  function step(dir, auto = false) { // auto = the song ended by itself
+    const queued = dir === 1 ? queue.find((q) => byId[q.songId]) : undefined; // queued songs go first
+    if (queued) {
+      if (room) return sendRoom(queued.songId, true, 0, true);
       setQueue((cur) => cur.slice(cur.indexOf(queued) + 1));
-      setNowId(queued);
+      setNowId(queued.songId);
       setPlaying(true);
       return;
     }
     const list = ctxSongs;
     if (!list.length) return;
-    const idx = list.findIndex((s) => s.id === nowId);
+    const stop = () => (room ? sendRoom(nowId, false, 0) : setPlaying(false));
     let pick;
     if (shuffle && dir === 1) {
       // every song plays once per round, so the same few songs can't keep coming back
-      const bag = shuffleBag.current;
-      let pool = list.filter((s) => !bag.has(s.id));
-      if (!pool.length) {
-        bag.clear();
-        if (nowId != null) bag.add(nowId);
-        pool = list.length > 1 ? list.filter((s) => s.id !== nowId) : list;
+      pick = shufflePick(list);
+      if (shuffleNextRef.current.newRound) {
+        if (auto && repeat === "off") return stop(); // the round is over
+        shuffleBag.current = new Set(nowId != null ? [nowId] : []);
+    shuffleNextRef.current = { from: null, id: null, newRound: false };
       }
-      pick = pool[Math.floor(Math.random() * pool.length)];
     } else {
-      pick = list[(Math.max(idx, 0) + dir + list.length) % list.length];
+      const n = neighbour(list, dir);
+      if (auto && repeat === "off" && dir === 1 && n.atEnd) return stop(); // end of the list
+      pick = n.song;
     }
-    if (pick.id === nowId) return room ? sendRoom(nowId, false, 0) : setPlaying(false); // a one-song list just stops
+    if (!pick || pick.id === nowId) return stop(); // a one-song list just stops
     if (room) return sendRoom(pick.id, true, 0);
     setNowId(pick.id);
     setPlaying(true);
   }
+
+  // Headsets, car displays (CarPlay / Android Auto) and the lock screen
+  const media = useRef({});
+  media.current = {
+    play: () => { if (!playing) togglePlay(); },
+    pause: () => { if (playing) togglePlay(); },
+    next: () => { clearRepeatOne(); step(1); },
+    prev: () => (pos() > 3 ? seekTo(0) : (clearRepeatOne(), step(-1))),
+    seekto: (d) => seekTo(d.seekTime ?? 0),
+  };
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const handlers = {
+      play: () => media.current.play(),
+      pause: () => media.current.pause(),
+      nexttrack: () => media.current.next(),
+      previoustrack: () => media.current.prev(),
+      seekto: (d) => media.current.seekto(d),
+    };
+    for (const [name, fn] of Object.entries(handlers)) { try { ms.setActionHandler(name, fn); } catch { /* not supported */ } }
+    return () => { for (const name of Object.keys(handlers)) { try { ms.setActionHandler(name, null); } catch { /* ignore */ } } };
+  }, []);
+  useEffect(() => { // what the lock screen and the car display show
+    if (!("mediaSession" in navigator)) return;
+    if (!nowSong) { navigator.mediaSession.metadata = null; return; }
+    const cover = songCoverUrl(nowSong);
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: nowSong.title, artist: `Added by ${nowSong.addedBy}`, album: "Friend Tunes",
+        artwork: cover ? [{ src: new URL(cover, location.href).href, sizes: "512x512" }] : [],
+      });
+    } catch { /* not supported */ }
+  }, [nowSong?.id, nowSong?.title, nowSong?.cover]);
+  useEffect(() => {
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = nowSong ? (playing ? "playing" : "paused") : "none";
+  }, [playing, nowSong?.id]);
+
+  function handleEnded() {
+    if (repeat === "one") { // play the same song again
+      if (room) return sendRoom(nowId, true, 0);
+      const a = audioRef.current;
+      if (a) { a.currentTime = 0; a.play().catch(() => {}); }
+      return;
+    }
+    step(1, true);
+  }
   function playSong(s) { // the number/play button: starts the song, or pauses it if it is already playing
-    if (s.id !== nowId) { setCtx(view.map((x) => x.id)); shuffleBag.current.clear(); }
+    if (s.id !== nowId) { setCtx(view.map((x) => x.id)); shuffleBag.current.clear(); shuffleNextRef.current = { from: null, id: null, newRound: false }; clearRepeatOne(); }
     if (room) return s.id === nowId ? sendRoom(s.id, !playing, pos()) : sendRoom(s.id, true, 0);
     if (s.id === nowId) return setPlaying(!playing);
     setNowId(s.id);
     setPlaying(true);
   }
   function startSong(s) { // double-click: always plays, never pauses
-    if (s.id !== nowId) { setCtx(view.map((x) => x.id)); shuffleBag.current.clear(); }
+    if (s.id !== nowId) { setCtx(view.map((x) => x.id)); shuffleBag.current.clear(); shuffleNextRef.current = { from: null, id: null, newRound: false }; clearRepeatOne(); }
     if (room) return sendRoom(s.id, true, s.id === nowId ? pos() : 0);
     setNowId(s.id);
     setPlaying(true);
@@ -212,10 +306,12 @@ function Library({ auth, onLogout }) {
     const on = !shuffle;
     setShuffle(on);
     shuffleBag.current = new Set(nowId != null ? [nowId] : []);
+    shuffleNextRef.current = { from: null, id: null, newRound: false };
     if (on && !playing && view.length) playSong(view[Math.floor(Math.random() * view.length)]);
   }
 
   function previewSong(s) { // used by the "add songs" window: tap a song to hear it
+    if (s.id !== nowId) clearRepeatOne();
     if (room) return s.id === nowId ? sendRoom(s.id, !playing, pos()) : sendRoom(s.id, true, 0);
     if (s.id === nowId) return setPlaying(!playing);
     setNowId(s.id);
@@ -242,7 +338,7 @@ function Library({ auth, onLogout }) {
   /* ---- queue and playlists ---- */
   function queueOp(op, songId = null, index = -1) {
     if (room) return connRef.current?.invoke("QueueEdit", { op, songId, index }).catch(fail);
-    setQueue((cur) => editQueue(cur, op, songId, index));
+    setQueue((cur) => editQueue(cur, op, songId, index, auth.username));
   }
   const run = (fn) => async (...a) => { try { await fn(...a); } catch (e) { fail(e); } };
   const addTo = run(async (pid, sid, name) => {
@@ -397,7 +493,8 @@ function Library({ auth, onLogout }) {
       </main>
 
       <Player song={nowSong} coverUrl={songCoverUrl(nowSong)} playing={playing} setPlaying={setPlaying}
-        shuffle={shuffle} toggleShuffle={toggleShuffle} onNext={() => step(1)} onPrev={() => step(-1)}
+        shuffle={shuffle} toggleShuffle={toggleShuffle} onNext={() => { clearRepeatOne(); step(1); }} onPrev={() => { clearRepeatOne(); step(-1); }} inRoom={!!room}
+        repeat={repeat} onRepeat={() => setRepeat((r) => ({ all: "one", one: "off", off: "all" }[r]))} onEnded={handleEnded}
         audioRef={audioRef} onTogglePlay={togglePlay} onSeek={seekTo} onLoaded={onLoaded}
         onQueue={() => setModal({ type: "queue" })} queueCount={queueItems.length} userKey={auth.userId}
         onAdd={(e) => nowSong && openAdd(nowSong, e.currentTarget)} />
@@ -412,7 +509,7 @@ function Library({ auth, onLogout }) {
       {error && <div className="toast" role="alert" onClick={() => setError("")}>{error}</div>}
 
       {modal?.type === "queue" && (
-        <QueueModal nowSong={nowSong} coverOf={songCoverUrl} items={queueItems} inRoom={!!room} onClose={() => setModal(null)}
+        <QueueModal nowSong={nowSong} coverOf={songCoverUrl} items={queueItems} upNext={upNext} inRoom={!!room} onClose={() => setModal(null)}
           onUp={(i) => queueOp("up", null, i)} onRemove={(i) => queueOp("remove", null, i)} onClear={() => queueOp("clear")} />
       )}
       {modal?.type === "room" && <RoomModal room={room} rooms={rooms} titleOf={(id) => byId[id]?.title} onClose={() => setModal(null)} onJoin={joinRoom} onLeave={leaveRoom} />}

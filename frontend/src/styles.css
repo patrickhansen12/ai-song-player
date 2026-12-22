@@ -335,3 +335,21 @@ input:focus, textarea:focus { border-color: var(--fg); outline: none; }
 .player.novol .pvol { display: none !important; }
 
 .volpct { min-width: 30px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* clearer top bar: dark backing so the search box, room button and room banner are easy to read */
+.topbar { background: linear-gradient(180deg, rgba(0,0,0,.62), rgba(0,0,0,.38)); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.searchbox { background: rgba(0,0,0,.65); border: 1px solid rgba(255,255,255,.12); }
+.user .btn.ghost { background: rgba(0,0,0,.6); border-color: rgba(255,255,255,.35); }
+.user .btn.live { border-color: var(--accent); }
+.roombar { background: rgba(0,0,0,.62); }
+
+/* queue window and speed button */
+.qt > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speedbtn { flex: none; border: 1px solid #727272; border-radius: 999px; padding: 0 8px; min-width: 38px; font-size: 11px; font-weight: 700; line-height: 18px; color: var(--muted); }
+.speedbtn:hover:not(:disabled) { color: var(--fg); border-color: var(--fg); }
+.speedbtn.on { color: var(--accent); border-color: var(--accent); }
+@media (max-width: 800px) {
+  .player.open .pctl { flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .player.open .ib { width: 40px; height: 40px; }
+  .player.open .speedbtn { font-size: 12px; line-height: 24px; }
+}
